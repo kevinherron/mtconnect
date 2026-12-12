@@ -100,6 +100,10 @@ Maven checks formatting, runs unit and integration tests and verifies both
 distributions. The remaining commands check module dependencies and replay
 four saved XML responses.
 
+The optional [Ignition Gateway tests](docs/gateway-tests.md) install the built
+module in Docker and check device configuration, OPC UA, tags and recovery.
+They include separate live-agent, six-station simulation and soak runs.
+
 | Output | Path |
 | --- | --- |
 | Standalone server, libraries and [operator guide](docs/server.md) | `mtconnect-server/target/mtconnect-server-dist.zip` |

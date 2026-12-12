@@ -11,6 +11,11 @@ across server replacements. The [standalone server](server.md) and
 | [mtconnect-opc-ua](binding.md) | Companion types, device instances, assets, conditions, diagnostics and monitored items |
 | `mtconnect-core` | Agent settings, owned clients, registration handles and one binding on the current Milo server |
 
+A host can call `resampleZeroIntervalItems()` when a change outside MTConnect
+affects the value a session can read. For example, Ignition uses it after an
+access-control edit. Periodic items keep their sampling schedule. Calls during
+startup, server replacement or after shutdown are harmless.
+
 The host reads configuration and resolves secrets. The runtime has no Ignition,
 HOCON, filesystem or environment dependencies. Follow the [build setup](../README.md#build-and-test)
 and run `mise exec -- mvn -pl mtconnect-core -am clean install` from the checkout

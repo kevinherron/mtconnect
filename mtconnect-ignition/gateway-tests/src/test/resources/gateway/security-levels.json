@@ -1,0 +1,11 @@
+{
+  "securityLevels": [
+    {
+      "name": "Authenticated",
+      "children": [
+        {"name": "Roles", "children": [{"name": "Administrator", "children": []}]}
+      ]
+    },
+    {"name": "GatewayTests", "children": []}
+  ]
+}

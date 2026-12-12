@@ -15,6 +15,8 @@ from xml.etree import ElementTree as ET
 from asyncua import Client, ua
 from asyncua.common.subscription import DataChangeEvent, OpcEvent
 
+from live_ports import AGENTS
+
 WASHER = "agent/legacy/device/Wash-12"
 ROBOT = "agent/dotnet/device/34496410-b157-4314-b589-be5b061594d0"
 
@@ -31,7 +33,7 @@ async def verify_declarations(client, node):
     def segment(value):
         return quote_plus(value, safe="*").replace("+", "%20").replace("~", "%7E")
 
-    for agent, port in (("cpp", 15000), ("dotnet", 15001), ("legacy", 15002)):
+    for agent, port in AGENTS.items():
         probe = await asyncio.to_thread(read_xml, port, "probe")
         header = probe.find("{*}Header")
         version = probe.tag.split("}")[0].rsplit(":", 1)[-1]
@@ -74,7 +76,7 @@ async def verify_assets(folder):
 
     # An agent and its mirror may be one refresh apart. Compare the identity
     # and XML of an asset present in both, independently of inventory order.
-    assets = await asyncio.to_thread(read_xml, 15000, "assets")
+    assets = await asyncio.to_thread(read_xml, AGENTS["cpp"], "assets")
     tools = {
         asset.get("assetId"): asset for asset in assets.findall(".//{*}CuttingTool")
     }
@@ -209,7 +211,7 @@ async def verify_recovery(subscription, temperature, angle):
     finally:
         await compose("start", "legacy")
     await wait_quality(subscription, temperature, ua.StatusCodes.Good)
-    await verify_samples(subscription, temperature, 15002, "temp")
+    await verify_samples(subscription, temperature, AGENTS["legacy"], "temp")
 
 
 async def verify(endpoint, restart):
@@ -261,8 +263,8 @@ async def verify(endpoint, restart):
         subscription = await client.create_subscription(100)
         for sample in (angle, temperature):
             await subscription.subscribe_data_change(sample, queuesize=16)
-        await verify_samples(subscription, angle, 15001, "angle")
-        await verify_samples(subscription, temperature, 15002, "temp")
+        await verify_samples(subscription, angle, AGENTS["dotnet"], "angle")
+        await verify_samples(subscription, temperature, AGENTS["legacy"], "temp")
         await verify_condition(subscription, condition, model)
         if restart:
             await verify_recovery(subscription, temperature, angle)

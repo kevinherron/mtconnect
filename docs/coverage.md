@@ -109,6 +109,15 @@ re-addition, HTTP failure and recovery on one monitored item. This Gateway
 check covered one simulated tool. It did not exercise Designer, history,
 alarming or the entire standalone simulation.
 
+The [Docker Gateway suite](gateway-tests.md) also checks the packaged driver
+with real OPC tags, external monitored items and the six C++ stations.
+It reuses the controlled two-source workload and independent mapping,
+vocabulary, subscription and transition checks. Ignition owns its server-wide
+ConditionRefresh handlers. Refresh replay and the associated part of the
+condition identity rule are verified only on the standalone host.
+Gateway permission checks include a stationary zero-interval item when
+inherited device read access changes.
+
 ## Known limits and interpretation
 
 * **Precision.** The binding preserves `SignificantDigits`. It leaves `ValuePrecision`

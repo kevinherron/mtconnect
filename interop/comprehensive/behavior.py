@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["asyncua==2.2.0"]
 # ///
-"""Wire regressions against a disposable standalone server and two local HTTP sources."""
+"""Wire regressions against a disposable server and two local HTTP sources."""
 
 import argparse
 import asyncio
@@ -76,7 +76,8 @@ def fields(event):
 
 
 class Run:
-    def __init__(self, client, machine, peer, output):
+    def __init__(self, client, machine, peer, output, *, condition_refresh=True):
+        self.condition_refresh = condition_refresh
         self.client = client
         self.machine = machine
         self.peer = peer
@@ -290,6 +291,9 @@ class Run:
         return event
 
     async def refresh(self, events):
+        if not self.condition_refresh:
+            # Ignition owns the server-wide refresh handlers.
+            return
         await self.client.get_node(ua.ObjectIds.ConditionType).call_method(
             ua.NodeId(ua.ObjectIds.ConditionType_ConditionRefresh),
             ua.UInt32(self.events.subscription_id),
@@ -844,14 +848,15 @@ class Run:
         for cycle in range(cycles):
             await self.generation(sub)
             await self.generation(sub)
-            if cycle in {0, cycles // 2, cycles - 1}:
+            if proc is not None and cycle in {0, cycles // 2, cycles - 1}:
                 capture["resources"].append(
                     await asyncio.to_thread(resources, proc.pid, cycle + 1)
                 )
-        first, last = capture["resources"][0], capture["resources"][-1]
-        self.check("Reader threads", first["readers"], last["readers"])
-        self.check("Retained device graphs", first["graphs"], last["graphs"])
-        self.check("Retained readings", first["readings"], last["readings"])
+        if proc is not None:
+            first, last = capture["resources"][0], capture["resources"][-1]
+            self.check("Reader threads", first["readers"], last["readers"])
+            self.check("Retained device graphs", first["graphs"], last["graphs"])
+            self.check("Retained readings", first["readings"], last["readings"])
         capture["resynchronizations"] = self.machine.probes
         await self.refresh([])
 
@@ -880,9 +885,56 @@ def resources(pid, cycle):
     }
 
 
+async def exercise(output, cycles, machine, peer, endpoint, proc=None, jar=None):
+    start = time.monotonic()
+    async with Client(endpoint) as client:
+        audit = Run(client, machine, peer, output, condition_refresh=proc is not None)
+        capture = {
+            "host": "standalone" if proc is not None else "ignition",
+            "complete": False,
+            "scenario": "controlled HTTP",
+            "endpoint": endpoint,
+            "capturedAt": datetime.now(UTC).isoformat(),
+            "modelRevision": "2.00.01",
+            "asyncua": version("asyncua"),
+            "cycles": cycles,
+        }
+        if jar is not None:
+            capture["artifacts"] = {
+                p.name: sha256(p.read_bytes()).hexdigest()
+                for p in [jar, *sorted((jar.parent / "lib").glob("mtconnect-*.jar"))]
+            }
+        else:
+            capture["excluded"] = [
+                "server-wide ConditionRefresh",
+                "standalone JVM diagnostics",
+            ]
+        try:
+            await audit.start()
+            await extra(audit)
+            await audit.conditions()
+            await audit.samples()
+            await audit.filters()
+            if cycles:
+                await audit.recovery(proc, cycles, capture)
+            capture["complete"] = True
+        except Exception as error:
+            audit.check("Scenario completed", True, repr(error))
+            raise
+        finally:
+            capture["seconds"] = round(time.monotonic() - start, 2)
+            (output / "behavior-checks.json").write_text(
+                json.dumps(audit.checks, indent=2)
+            )
+            (output / "behavior-capture.json").write_text(json.dumps(capture, indent=2))
+    failures = sum(c["status"] == "fail" for c in audit.checks)
+    print(f"{len(audit.checks)} checks, {failures} failures in {capture['seconds']}s")
+    if failures:
+        raise SystemExit(1)
+
+
 async def run(output, cycles, jar):
     output.mkdir(parents=True, exist_ok=True)
-    start = time.monotonic()
     with (
         source(False) as machine,
         source() as peer,
@@ -890,47 +942,7 @@ async def run(output, cycles, jar):
             {"mill": machine.url, "peer": peer.url}, output / "behavior.log", jar=jar
         ) as (endpoint, proc),
     ):
-        async with Client(endpoint) as client:
-            audit = Run(client, machine, peer, output)
-            capture = {
-                "host": "standalone",
-                "scenario": "controlled HTTP",
-                "endpoint": endpoint,
-                "capturedAt": datetime.now(UTC).isoformat(),
-                "modelRevision": "2.00.01",
-                "asyncua": version("asyncua"),
-                "artifacts": {
-                    p.name: sha256(p.read_bytes()).hexdigest()
-                    for p in [
-                        jar,
-                        *sorted((jar.parent / "lib").glob("mtconnect-*.jar")),
-                    ]
-                },
-                "cycles": cycles,
-            }
-            try:
-                await audit.start()
-                await extra(audit)
-                await audit.conditions()
-                await audit.samples()
-                await audit.filters()
-                if cycles:
-                    await audit.recovery(proc, cycles, capture)
-            except Exception as error:
-                audit.check("Scenario completed", True, repr(error))
-                raise
-            finally:
-                capture["seconds"] = round(time.monotonic() - start, 2)
-                (output / "behavior-checks.json").write_text(
-                    json.dumps(audit.checks, indent=2)
-                )
-                (output / "behavior-capture.json").write_text(
-                    json.dumps(capture, indent=2)
-                )
-    failures = sum(c["status"] == "fail" for c in audit.checks)
-    print(f"{len(audit.checks)} checks, {failures} failures in {capture['seconds']}s")
-    if failures:
-        raise SystemExit(1)
+        await exercise(output, cycles, machine, peer, endpoint, proc, jar)
 
 
 if __name__ == "__main__":

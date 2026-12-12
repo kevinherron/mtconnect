@@ -118,6 +118,10 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
     }
   }
 
+  void resampleZeroIntervalItems() {
+    changes.values().forEach(items -> items.forEach(this::sample));
+  }
+
   private void sample(DataItem item) {
     if (!item.isSamplingEnabled()) {
       return;

@@ -16,8 +16,8 @@ from asyncua.common.subscription import DataChangeEvent
 
 import catalog
 import simulation
-from cpp_transitions import own_container
-from expectations import Vocabulary, graph, instant, observations, unavailable
+from cpp_transitions import fresh_current, own_container
+from expectations import Vocabulary, graph, observations, unavailable
 from verify import (
     DEFAULT_ENDPOINT,
     Checks,
@@ -106,26 +106,6 @@ async def receive(subscription, expected):
     raise AssertionError("Subscription closed during delivery")
 
 
-async def current(url, stamps):
-    """Require fresh native observations from this particular adapter command."""
-    deadline = asyncio.get_running_loop().time() + 8
-    while True:
-        raw = await asyncio.to_thread(download, url, "current")
-        doc = ET.fromstring(raw)
-        emitted = {key: group[-1] for (_, key), group in observations(doc).items()}
-        missing = [
-            key
-            for key, stamp in stamps.items()
-            if key not in emitted
-            or instant(emitted[key].get("timestamp")) != instant(stamp)
-        ]
-        if not missing:
-            return raw, doc.find("{*}Header"), emitted
-        if asyncio.get_running_loop().time() >= deadline:
-            raise AssertionError(f"Missing fresh native observations: {missing}")
-        await asyncio.sleep(0.05)
-
-
 async def exercise(checks, capture, agent, output):
     wire = checks.wire
     url = simulation.endpoints()[agent]
@@ -157,7 +137,7 @@ async def exercise(checks, capture, agent, output):
             wire, agent, int(info["instanceId"]), int(header.get("nextSequence"))
         )
 
-    _, header, _ = await current(url, {})
+    _, header, _ = await fresh_current(url, {})
     await applied(header)
     subscription = await wire.client.create_subscription(100)
     info.update(monitored=len(ids), subscription=subscription.subscription_id)
@@ -166,7 +146,7 @@ async def exercise(checks, capture, agent, output):
         nonlocal header
         first = header.get("nextSequence")
         filename = f"subscriptions-{agent}-{step}.xml"
-        raw, header, emitted = await current(url, stamps)
+        raw, header, emitted = await fresh_current(url, stamps)
         (output / filename).write_bytes(raw)
         await applied(header)
         expected = {key: [emitted[key]] for key in stamps}
@@ -252,7 +232,7 @@ async def run(args):
     model = catalog.build()
     async with Client(args.endpoint) as client:
         wire = Wire(client, await client.get_namespace_array(), Vocabulary(model))
-        capture = provenance(client, model, "subscriptions", "standalone")
+        capture = provenance(client, model, "subscriptions", args.host)
         capture.update(
             namespaces=wire.namespaces,
             project=args.project,
@@ -292,6 +272,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    parser.add_argument("--host", default="standalone")
     parser.add_argument(
         "--project", default=os.getenv("COMPOSE_PROJECT_NAME", "mtverify-interop")
     )

@@ -3,6 +3,7 @@ package com.kevinherron.ignition.mtconnect;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.inductiveautomation.ignition.common.execution.ExecutionManager;
 import com.inductiveautomation.ignition.gateway.config.ExtensionPointConfig;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.ignition.gateway.opcua.OpcUaModule;
@@ -19,6 +20,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
@@ -62,7 +65,9 @@ class MtConnectModuleHookTest {
     when(module.getServer()).thenReturn(initial);
 
     try {
-      hook.setup(mock(GatewayContext.class));
+      var context = mock(GatewayContext.class);
+      when(context.getExecutionManager()).thenReturn(mock(ExecutionManager.class));
+      hook.setup(context);
       assertEquals("MTConnect Agent", extension.name(Locale.US));
       var listener = ArgumentCaptor.forClass(OpcUaModule.ServerRestartListener.class);
       verify(module).addServerRestartListener(listener.capture());
@@ -141,7 +146,7 @@ class MtConnectModuleHookTest {
     } finally {
       hook.shutdown();
       first.shutdown().get();
-      second.shutdown().get();
+      if (second.getEventFactory().isRunning()) second.shutdown().get();
     }
   }
 
@@ -158,29 +163,41 @@ class MtConnectModuleHookTest {
     when(module.getServer()).thenReturn(initial);
 
     when(module.getAccessControlConfig()).thenReturn(new AccessControlConfig());
+    var context = mock(GatewayContext.class);
+    var executor = mock(ExecutionManager.class);
+    var check = ArgumentCaptor.forClass(Runnable.class);
+    var task = mock(ScheduledFuture.class);
+    when(context.getExecutionManager()).thenReturn(executor);
+    doReturn(task)
+        .when(executor)
+        .scheduleWithFixedDelay(check.capture(), eq(1L), eq(1L), eq(TimeUnit.SECONDS));
     try {
-      hook.setup(mock(GatewayContext.class));
+      hook.setup(context);
       var listener = ArgumentCaptor.forClass(OpcUaModule.ServerRestartListener.class);
       verify(module).addServerRestartListener(listener.capture());
       first.startup().get();
       hook.startup(null);
       device(extension, first, "Mill A", 100).startup();
       device(extension, first, "Lathe", 100, List.of()).startup();
-      assertChangingDefaults(first, module);
+      assertChangingDefaults(first, module, check.getValue());
 
       first.shutdown().get();
       second.startup().get();
       when(module.getServer()).thenReturn(replacement);
       listener.getValue().onServerRestart(replacement);
-      assertChangingDefaults(second, module);
+      assertChangingDefaults(second, module, check.getValue());
     } finally {
       hook.shutdown();
       first.shutdown().get();
-      second.shutdown().get();
+      if (second.getEventFactory().isRunning()) second.shutdown().get();
     }
+    verify(task).cancel(false);
+    clearInvocations(module);
+    check.getValue().run();
+    verifyNoInteractions(module);
   }
 
-  private void assertChangingDefaults(OpcUaServer server, OpcUaModule module) {
+  private void assertChangingDefaults(OpcUaServer server, OpcUaModule module, Runnable check) {
     var manager = server.getAddressSpaceManager();
     var schema = id(server, "agent/Lathe/property/SchemaVersion");
     var node = assertInstanceOf(UaVariableNode.class, manager.getManagedNode(schema).orElseThrow());
@@ -206,6 +223,7 @@ class MtConnectModuleHookTest {
     when(item.isSamplingEnabled()).thenReturn(true);
     manager.onDataItemsCreated(List.of(item));
 
+    node.setValue(new DataValue(new Variant("2.0")));
     var shared =
         new AccessControlConfig(
             List.of(
@@ -222,7 +240,15 @@ class MtConnectModuleHookTest {
       boolean readable = config == shared;
       long expected = readable ? StatusCode.GOOD.value() : StatusCodes.Bad_UserAccessDenied;
 
-      // A local write triggers zero-interval sampling without depending on an upstream agent.
+      // A static item must reflect an edit even if it receives no new MTConnect reading.
+      clearInvocations(item);
+      check.run();
+      verify(item).setValue(argThat(value -> value.statusCode().value() == expected));
+      clearInvocations(item);
+      check.run();
+      verify(item, never()).setValue(any());
+
+      // A local write also consults the current permissions.
       clearInvocations(item);
       node.setValue(new DataValue(new Variant("2.8")));
       verify(item).setValue(argThat(value -> value.statusCode().value() == expected));

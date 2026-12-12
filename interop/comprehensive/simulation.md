@@ -31,8 +31,10 @@ containers. The six agent ports and control socket bind to IPv4 loopback.
 for generation, Compose and all test commands. If you set overrides after
 generation, rerun `python3 simulation.py generate` and `docker compose config`
 before starting the services. Generated configuration under
-`target/` is mounted read-only. After changing declarations or adapter code,
-regenerate and recreate this project's services.
+`target/` is mounted read-only. The Gateway tests set `MTC_STATION_DIR` to
+a unique absolute directory under their own `target/` for generation, Compose
+and the audit, so they can coexist with a running lab. After changing
+declarations or adapter code, regenerate and recreate this project's services.
 
 ```sh
 docker compose up -d --wait

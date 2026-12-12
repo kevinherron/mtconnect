@@ -4,11 +4,14 @@ import com.inductiveautomation.ignition.common.BundleUtil;
 import com.inductiveautomation.ignition.common.licensing.LicenseState;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.ignition.gateway.opcua.OpcUaModule;
+import com.inductiveautomation.ignition.gateway.opcua.server.AccessControlConfig;
 import com.inductiveautomation.ignition.gateway.opcua.server.IgnitionOpcUaServer;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.AbstractDeviceModuleHook;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceExtensionPoint;
 import com.kevinherron.mtconnect.core.MtConnectRuntime;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,6 +25,8 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
   private final OpcUaModule.ServerRestartListener listener = this::serverRestarted;
   private final OpcUaModule opcUa;
   private boolean active;
+  private AccessControlConfig lastAccessControl;
+  private ScheduledFuture<?> permissionCheck;
 
   public MtConnectModuleHook() {
     this(OpcUaModule.INSTANCE);
@@ -46,6 +51,11 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
     try {
       opcUa.addServerRestartListener(listener);
       runtime.bind(opcUa.getServer().getServer());
+      lastAccessControl = opcUa.getAccessControlConfig();
+      permissionCheck =
+          context
+              .getExecutionManager()
+              .scheduleWithFixedDelay(this::checkPermissions, 1, 1, TimeUnit.SECONDS);
       active = true;
     } catch (RuntimeException | Error failure) {
       shutdown();
@@ -58,6 +68,22 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
     super.startup(activationState);
     runtime.bind(opcUa.getServer().getServer());
     runtime.start();
+  }
+
+  private synchronized void checkPermissions() {
+    if (!active) return;
+    try {
+      // OPC UA replaces this snapshot on edits, including a revoke and restore between checks.
+      // Reads, events and sampling always use the live defaults. Only idle zero-interval items
+      // need a new sample when permission changes have no accompanying value change.
+      var current = opcUa.getAccessControlConfig();
+      if (current != lastAccessControl) {
+        runtime.resampleZeroIntervalItems();
+        lastAccessControl = current;
+      }
+    } catch (RuntimeException failure) {
+      logger.warn("Unable to refresh MTConnect monitored items after a permission change", failure);
+    }
   }
 
   private synchronized void serverRestarted(IgnitionOpcUaServer server) {
@@ -76,6 +102,10 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
   @Override
   public synchronized void shutdown() {
     active = false;
+    if (permissionCheck != null) {
+      permissionCheck.cancel(false);
+      permissionCheck = null;
+    }
     opcUa.removeServerRestartListener(listener);
     try {
       runtime.close();

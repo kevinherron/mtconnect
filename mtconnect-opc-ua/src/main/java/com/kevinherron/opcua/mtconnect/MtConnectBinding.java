@@ -158,6 +158,15 @@ public final class MtConnectBinding implements AutoCloseable {
   }
 
   /**
+   * Recheck exception-based value items after a host-side change, such as updated permissions.
+   * Periodic items already read in the session context on their next scheduled sample.
+   */
+  public synchronized void resampleZeroIntervalItems() {
+    ensureRunning();
+    space.resampleZeroIntervalItems();
+  }
+
+  /**
    * Capture items that the host keeps alive across server replacement. Call after the old server
    * has deleted its sessions and before closing this binding. This does not migrate OPC UA sessions
    * or subscriptions.

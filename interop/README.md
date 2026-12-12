@@ -8,6 +8,7 @@ can download Python packages.
 | Goal | Check | What it changes |
 | --- | --- | --- |
 | Check the Java parser without a live agent | [Replay saved XML](#replay-saved-xml) | Reads four local files |
+| Exercise the installed Ignition module | [Gateway tests](../docs/gateway-tests.md) | Creates disposable Gateways and private fixtures, including optional live and six-station runs |
 | Exercise HTTP and multipart streams | [Three live agents](#test-three-live-agents) | Starts a local Compose lab |
 | Step through conditions and time series | [Controlled mill](mill/README.md) | Advances a local Python fixture |
 | Compare a stationary agent with an existing standalone or Ignition server | [Read-only verifier](comprehensive/VERIFIER.md#read-only-comparison-for-either-host) | Saves native XML and OPC UA results locally |

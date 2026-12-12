@@ -1,0 +1,19 @@
+{
+  "advanced": {
+    "exposedTagsEnabled": true,
+    "gdsPushEnabled": false,
+    "maxSessionCount": 100
+  },
+  "authentication": {
+    "anonymousAccessAllowed": true,
+    "authenticationProfile": "opcua-module"
+  },
+  "endpoint": {
+    "bindAddresses": ["0.0.0.0"],
+    "bindPort": 62541,
+    "endpointAddresses": ["<hostname>", "<localhost>"],
+    "messageSecurityModes": ["SignAndEncrypt"],
+    "securityPolicies": ["Basic256Sha256", "None"]
+  },
+  "redundancy": {"readOnlyWhenInactive": false}
+}

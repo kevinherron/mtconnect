@@ -44,6 +44,16 @@ mise exec -- mvn -B -ntp -pl :mtconnect-ignition-build -am clean verify
 unzip -l mtconnect-ignition/build/target/MTConnect-Driver-unsigned.modl
 ```
 
+### Test in a disposable Gateway
+
+The [Docker integration tests](gateway-tests.md) build the unsigned module,
+commission Ignition and verify the driver through the Gateway API, external
+OPC UA sessions and subscribed OPC tags. Run them from the repository root.
+
+```sh
+mise exec -- mvn -B -ntp -Pgateway-tests -pl :mtconnect-ignition-gateway-tests -am clean verify
+```
+
 ### Install on a Gateway
 
 1. Install and enable the OPC UA module on a Gateway running Ignition 8.3.11.
@@ -117,7 +127,10 @@ configured browse path. Both paths resolve to the same nodes.
 The driver uses the device's configured OPC UA role mappings. If the device has
 no mappings, the driver consults the current Gateway defaults whenever it checks
 permissions for reads, sampling or events. Changes to the defaults apply to
-existing nodes and monitored items. Values are read-only.
+existing nodes and monitored items. Periodic items pick up changes at their next
+sample. Even when a value is stationary, the module checks once a second for
+a new access-control configuration and resamples zero-interval items on change.
+Reads and event delivery consult the live mappings directly. Values are read-only.
 
 Subscribe directly to a device or component for events subject to that device's
 read permissions. The server notifier broadcasts to all sessions, so the driver
@@ -204,7 +217,7 @@ uses `OpcUaModule`, `IgnitionOpcUaServer` and `AccessControlConfig` from the
 **internal** provided dependency
 `com.inductiveautomation.opcua:opc-ua-gateway:10.3.11`. The module descriptor
 requires Ignition 8.3.11. A later release may change these APIs, restart ordering
-or host libraries. Recheck the dependency versions and run the driver tests and
-a Gateway smoke test before upgrading. Shutdown removes the listener and closes
-the runtime. Milo can retain namespace URI slots and type registrations until
+or host libraries. Recheck the dependency versions and run the [Gateway tests](gateway-tests.md)
+before upgrading. Shutdown cancels the permission check, removes the restart
+listener and closes the runtime. Milo can retain namespace URI slots and type registrations until
 server replacement, as described in [the binding lifecycle](binding.md#lifecycle).

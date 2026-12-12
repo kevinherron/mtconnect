@@ -25,9 +25,10 @@ from xml.etree import ElementTree as ET
 
 from asyncua import Client, ua
 
+from live_ports import AGENTS
+
 ROOT = Path(__file__).resolve().parents[1]
 NODESET = ROOT / "mtconnect-opc-ua/src/main/resources/Opc.Ua.MTConnect.NodeSet2.xml"
-AGENTS = {"cpp": 15000, "dotnet": 15001, "legacy": 15002}
 INSTANCES = "urn:mtconnect:instances"
 CEFACT = "http://www.opcfoundation.org/UA/units/un/cefact"
 

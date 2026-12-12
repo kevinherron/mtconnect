@@ -24,24 +24,24 @@ services:
   reference:
     <<: *agent
     ports: ["127.0.0.1:${MTC_REFERENCE_PORT:-26500}:5000"]
-    volumes: ["./target/reference:/mtconnect/config:ro"]
+    volumes: ["${MTC_STATION_DIR:-./target}/reference:/mtconnect/config:ro"]
   modern:
     <<: *agent
     ports: ["127.0.0.1:${MTC_MODERN_PORT:-26501}:5000"]
-    volumes: ["./target/modern:/mtconnect/config:ro"]
+    volumes: ["${MTC_STATION_DIR:-./target}/modern:/mtconnect/config:ro"]
   behavior:
     <<: *agent
     ports: ["127.0.0.1:${MTC_BEHAVIOR_PORT:-26502}:5000"]
-    volumes: ["./target/behavior:/mtconnect/config:ro"]
+    volumes: ["${MTC_STATION_DIR:-./target}/behavior:/mtconnect/config:ro"]
   v13:
     <<: *agent
     ports: ["127.0.0.1:${MTC_V13_PORT:-26503}:5000"]
-    volumes: ["./target/v13:/mtconnect/config:ro"]
+    volumes: ["${MTC_STATION_DIR:-./target}/v13:/mtconnect/config:ro"]
   v18:
     <<: *agent
     ports: ["127.0.0.1:${MTC_V18_PORT:-26504}:5000"]
-    volumes: ["./target/v18:/mtconnect/config:ro"]
+    volumes: ["${MTC_STATION_DIR:-./target}/v18:/mtconnect/config:ro"]
   v28:
     <<: *agent
     ports: ["127.0.0.1:${MTC_V28_PORT:-26505}:5000"]
-    volumes: ["./target/v28:/mtconnect/config:ro"]
+    volumes: ["${MTC_STATION_DIR:-./target}/v28:/mtconnect/config:ro"]
