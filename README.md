@@ -1,13 +1,57 @@
 # MTConnect
 
 Use the Java 17 client to read machine data from an MTConnect agent over HTTP(S).
-Use the OPC UA binding to publish the data in an Eclipse Milo server.
+Run the [standalone server](mtconnect-server/README.md) to make the data
+available to OPC UA clients.
+
+Each agent supplies its device model and current readings. The server follows
+changes, reconnects after an outage and refreshes the asset inventory separately.
+OPC UA clients can browse, read and subscribe. The integration provides no
+equipment commands, write-back or historical storage.
 
 | Goal | Start here |
 | --- | --- |
 | Query an agent or follow a stream from Java | [Java client](docs/client.md) · No runtime dependencies |
+| Run an OPC UA server | [Choose a distribution](mtconnect-server/README.md#choose-a-distribution) · [Docker](docs/docker.md) · [Java 17 ZIP](docs/server.md) |
 | Add agents to an existing Milo server | [Shared runtime](docs/core.md) or [direct binding](docs/binding.md) for caller-owned HTTP clients |
 | Check support for a device, data item or asset | [Compatibility and mapping coverage](docs/coverage.md) |
+
+## Try the standalone server with Docker Compose
+
+This local demo builds the server and starts a C++ agent that replays Mazak
+and OKUMA recordings. You need a checkout, [mise](https://mise.jdx.dev/),
+a current [Docker Engine and Compose plugin](docs/docker.md), a free TCP
+port 4840 and an OPC UA client. To try the client without Docker, use the [Java example](docs/client.md)
+with the included Python mill.
+
+Review [.mise.toml](.mise.toml) before trusting it. Run these commands from
+the repository root.
+
+```sh
+mise trust
+mise install
+mise exec -- mvn -B -ntp -pl mtconnect-server -am clean verify
+docker compose -f interop/compose-server.yaml up -d --build --wait
+```
+
+Connect to `opc.tcp://localhost:4840/mtconnect` with anonymous access and
+security policy `None`. **Use this unsecured endpoint only in a local lab.**
+Compose publishes it on host loopback. The agent is on the Compose network.
+
+1. Browse **Objects → MTConnectDevices → cpp**. Wait for **Connected** to
+   become true. The port can open before the first readings arrive.
+2. Open **Mazak → Components** and subscribe to a position or feed rate.
+3. Browse **cpp → Assets** for cutting tools. Open a tool's **LifeCycle** to
+   monitor a counter or expand **CuttingItems** for [item life and measurements](docs/binding.md#structured-assets).
+
+If **Connected** stays false, check the server and agent logs with
+`docker compose -f interop/compose-server.yaml logs server cpp`. Stop the
+demo with `docker compose -f interop/compose-server.yaml down` before
+starting another server on port 4840.
+
+To [connect your own agent](docs/docker.md#connect-your-own-agent), use the
+image's encrypted endpoint and configure certificate trust. The demo overrides
+the image's security settings.
 
 ## Compatibility
 
@@ -30,6 +74,10 @@ From the repository root, review [.mise.toml](.mise.toml), then run
 mise exec -- mvn -B -ntp clean verify
 mise exec -- java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline
 ```
+
+| Output | Path |
+| --- | --- |
+| Standalone server, libraries and [operator guide](docs/server.md) | `mtconnect-server/target/mtconnect-server-dist.zip` |
 
 To install just the Java library and its parent POM in your local Maven
 repository, run `mise exec -- mvn -pl mtconnect-client -am clean install`.

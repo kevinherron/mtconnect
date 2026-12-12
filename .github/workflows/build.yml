@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
-      - name: Verify Java 17 reactor and formatting
+      - name: Verify Java 17 reactor, formatting and server distribution
         run: mvn -B -ntp clean verify
       - name: Replay interoperability fixtures
         run: java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline

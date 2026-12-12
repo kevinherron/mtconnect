@@ -1,0 +1,4 @@
+**
+!target/mtconnect-server.jar
+!target/lib/*.jar
+!docker/server.conf

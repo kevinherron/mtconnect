@@ -1,7 +1,9 @@
 # Interoperability tests
 
 Run the commands below from the checkout root. Start with the
-[build tools](../README.md#build-and-test).
+[build tools](../README.md#build-and-test). The Python OPC UA checks use
+[uv](https://docs.astral.sh/uv/) and Python 3.11 or later. The first run
+can download Python packages.
 
 | Goal | Check | What it changes |
 | --- | --- | --- |
@@ -39,7 +41,7 @@ needs network access. These commands use the `mtconnect` Compose project by
 default. Use a separate project name if that name is already in use.
 
 ```sh
-mise exec -- mvn -pl mtconnect-client -am verify
+mise exec -- mvn -pl mtconnect-server -am verify
 docker compose -f interop/compose.yaml up --build -d --wait --wait-timeout 60
 mise exec -- java -cp mtconnect-client/target/classes interop/VerifyAgents.java
 ```
@@ -59,4 +61,40 @@ feeds the robot and washer. They reuse some IDs to test isolation between
 agents. The washer cycles through Normal, Warning and Fault every 24 seconds.
 
 If a service fails its health check, inspect `docker compose -f interop/compose.yaml logs`.
-Stop the lab with `docker compose -f interop/compose.yaml down`.
+If you only need the Java checks, stop the lab with
+`docker compose -f interop/compose.yaml down`. Otherwise leave it running.
+
+## Check OPC UA values and events
+
+Stop any other local server on port 4840. With the agents running, use a
+separate data directory. Leave `MTCONNECT_BIND_ADDRESS` unset to keep the
+anonymous development endpoint on loopback.
+
+```sh
+mkdir -p interop/target/lab
+cp interop/server.conf interop/target/lab/
+mise exec -- java -jar mtconnect-server/target/mtconnect-server.jar interop/target/lab
+```
+
+In another terminal, run the independent [asyncua checks](verify_ua.py).
+Allow up to a minute for a full washer condition cycle.
+
+```sh
+uv run interop/verify_ua.py
+uv run interop/audit_mapping.py --endpoint opc.tcp://127.0.0.1:4840/mtconnect
+```
+
+The first command checks diagnostics, metadata, units, asset XML, subscriptions
+and condition events against the agents. The [audit](audit_mapping.py) compares
+each data item's type, references, metadata, status, value and source time.
+It writes `interop/target/inventory.json` and exits nonzero on a mismatch.
+Inspect `skip` entries for comparisons it could not make, such as a missing
+units declaration or a reading with no matching native timestamp.
+
+To test recovery, run `uv run interop/verify_ua.py --restart` only when you
+have exclusive use of this lab. It stops and restarts the legacy agent.
+The washer should report lost communication while the robot keeps updating.
+The same subscription should then receive good washer values again.
+
+Stop the server with Ctrl+C. When finished, run
+`docker compose -f interop/compose.yaml down`.

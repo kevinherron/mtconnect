@@ -71,7 +71,7 @@ browse parent, node filters or event restrictions.
 1. `bind(server)` installs the model and instance namespaces. A host that owns
    the server can do this before starting Milo. Call `installConditionRefresh()`
    between `bind` and `start` only if this runtime owns **all** conditions on
-   the server.
+   the server. The [standalone server](server.md#monitor-the-server) opts in.
 2. Call `start()` once the server's event factory is ready. Registration is
    allowed before or after this point. A registration creates the client immediately,
    but readers wait for startup. Polling and asset refresh run independently per agent.
@@ -90,6 +90,7 @@ browse parent, node filters or event restrictions.
    The host still owns both Milo servers.
 6. Closing the runtime stops all remaining agents and detaches its namespaces.
    Hosts that control shutdown should close the runtime before stopping Milo.
+   Only the standalone process releases Milo's shared resources.
 
 Use the lower-level [binding API](binding.md) directly when the caller needs to
 own the HTTP clients or supply custom HTTP transports.

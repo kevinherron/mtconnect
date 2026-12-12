@@ -81,7 +81,9 @@ for the complete measurement vocabulary.
 ### Asset verification
 
 [AssetInventoryTest](../mtconnect-opc-ua/src/test/java/com/kevinherron/opcua/mtconnect/AssetInventoryTest.java)
-uses native XML and Milo in memory.
+uses native XML and Milo in memory. [ServerIT](../mtconnect-server/src/test/java/com/kevinherron/mtconnect/server/ServerIT.java)
+uses a loopback HTTP source and Milo TCP client for read-only access, monitored
+changes, partial inventory, agent failure, restart, removal and re-addition.
 
 ## Known limits and interpretation
 

@@ -34,5 +34,13 @@ build/
 ### Mac OS ###
 .DS_Store
 
+# Local server configuration, identity and trust files
+/data/
+/mtconnect-server/data/
+/server.conf
+/server.der
+**/security/certificates.pfx
+**/security/keystore.password
+
 # Python interoperability checks
 __pycache__/

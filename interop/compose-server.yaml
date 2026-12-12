@@ -1,0 +1,30 @@
+name: mtconnect-server-demo
+services:
+  cpp:
+    extends:
+      file: compose.yaml
+      service: cpp
+    # Only the server needs the agent. Leave the host's port 15000 free.
+    ports: !reset []
+
+  server:
+    build: ../mtconnect-server
+    image: mtconnect-server:local
+    pull_policy: build
+    depends_on:
+      cpp:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4840:4840"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4840"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+    volumes:
+      - ./server-docker.conf:/data/server.conf:ro
+      - security:/data/security
+    stop_grace_period: 30s
+
+volumes:
+  security:

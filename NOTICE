@@ -17,6 +17,19 @@ UA NodeSet          https://github.com/digitalpetri/uanodeset
 Netty Channel FSM   https://github.com/digitalpetri/netty-channel-fsm
 Strict Machine      https://github.com/digitalpetri/strict-machine
 
+The standalone server ships its dependencies as individual JARs in lib/.
+The server JAR supplements the notices in those JARs with two upstream
+texts under META-INF/.
+
+LICENSE-istack-commons.txt
+https://github.com/eclipse-ee4j/jaxb-istack-commons/blob/4.1.2/LICENSE.md
+
+NOTICE-netty.txt
+https://github.com/netty/netty/blob/netty-4.1.138.Final/NOTICE.txt
+
+Netty maintains the referenced component licenses in its source distribution.
+https://github.com/netty/netty/tree/netty-4.1.138.Final/license
+
 Test data and specification sources
 
 The MTConnect 2.0 XML fixtures in mtconnect-client/src/test/resources

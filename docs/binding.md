@@ -6,8 +6,8 @@ To browse an existing server, start with [address space and identity](#address-s
 
 Follow the [build setup](../README.md#build-and-test) and install the library with
 `mise exec -- mvn -pl mtconnect-opc-ua -am clean install`. The module depends on
-the native client, Milo's server SDK and the digitalpetri UA NodeSet loader.
-Keep the host SDK aligned with the Milo
+the native client, Milo's server SDK and the digitalpetri UA NodeSet loader. It
+has no dependency on the standalone server. Keep the host SDK aligned with the Milo
 BOM in [the parent POM](../pom.xml).
 
 ```xml
@@ -74,7 +74,7 @@ subscriber's session for subtree events. An empty session means recipients are u
 including publication on the server-wide notifier. Hosts that restrict access should
 set both the node filters and the event predicate.
 
-**Condition refresh is a server-wide decision.**
+**Condition refresh is a server-wide decision.** The standalone application opts in.
 Use `installConditionRefresh()` only when this binding owns all conditions on the server.
 Call it once after binding startup and before adding agents. It replaces Milo's
 ConditionType refresh handlers and restores the previous handlers on close. A host
@@ -219,7 +219,8 @@ An unknown asset uses `MTAssetType` itself. Filtering for `FolderType` misses
 both. Each object includes its identity properties and `Xml`. The [mapping matrix](coverage.md#asset-mapping)
 lists native fields and [model notes](asset-model.md) explain the specification scope.
 
-This abbreviated example uses the [recorded Mazak tool](../mtconnect-client/src/test/resources/MTConnectAssets_2.0.xml).
+This abbreviated example uses the [recorded Mazak tool](../mtconnect-client/src/test/resources/MTConnectAssets_2.0.xml)
+in the standalone interoperability test.
 
 ```text
 Assets
@@ -245,8 +246,8 @@ Assets
     └── Xml                                   String
 ```
 
-In the [controlled mill lab](../interop/mill/README.md), use the agent ID
-`fixture`. Monitor the [EM-12](../interop/mill/tool.xml) counter at
+In the [controlled mill lab](../interop/mill/README.md), the configured agent
+ID is `fixture`. Monitor the [EM-12](../interop/mill/tool.xml) counter at
 `nsu=urn:mtconnect:instances;s=agent/fixture/asset/EM-12/LifeCycle/ToolLife/MINUTES`.
 This is a scalar Double. Read `CountDirection`, `Initial`, `Warning` and
 `Limit` when present before configuring alarms. A value in minutes can
