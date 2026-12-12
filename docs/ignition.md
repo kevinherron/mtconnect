@@ -12,24 +12,8 @@ integration](#lifecycle-and-compatibility) uses internal APIs from Ignition
 ### Download a signed module
 
 Download `MTConnect-Driver-signed.modl` from
-[GitHub Releases](https://github.com/kevinherron/mtconnect/releases) or extract
-it from a [manual workflow artifact](../README.md#downloads).
+[GitHub Releases](https://github.com/kevinherron/mtconnect/releases).
 Then [install the module on a Gateway](#install-on-a-gateway).
-
-### Signing secrets
-
-Before running [Build distributions](../.github/workflows/publish.yml)
-for the first time, configure these repository secrets under
-**Settings → Secrets and variables → Actions**.
-
-| Secret | Value |
-| --- | --- |
-| `CODESIGN_PFX` | Base64-encoded PKCS#12 keystore with the RSA private key under alias `codesign` |
-| `CODESIGN_P7B` | Base64-encoded PKCS#7 certificate chain for that key |
-| `CODESIGN_PASSWORD` | Password shared by the keystore and private key |
-
-Only manual builds and [release tags](../README.md#publish-a-release)
-use the signing secrets. Branch pushes and pull requests run the regular build.
 
 ### Local development build
 
