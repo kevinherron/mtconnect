@@ -183,6 +183,12 @@ only its registration. During a network outage the affected values report
 `Bad_NoCommunication`. The client automatically probes and synchronizes again.
 Disabling or deleting removes the folder and readings can return `Bad_NodeIdUnknown`.
 
+The driver borrows the OPC UA module's `OpcUa.SHARED_EXECUTOR` for HTTP and
+processing tasks. It uses `OpcUa.SHARED_SCHEDULED_EXECUTOR` for polling, retries,
+deadlines, inventory triggers and permission checks. A configured device
+adds a subscription without reserving a thread. Disabling a device, replacing
+the server or unloading the driver leaves the module pools running.
+
 Ignition can create replacement devices before it notifies restart listeners.
 The first device or the module hook binds the new server. Polling waits for the
 startup or restart callback. The runtime restores the monitored items Ignition

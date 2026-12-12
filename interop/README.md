@@ -8,6 +8,7 @@ can download Python packages.
 | Goal | Check | What it changes |
 | --- | --- | --- |
 | Check the Java parser without a live agent | [Replay saved XML](#replay-saved-xml) | Reads four local files |
+| Measure agent count, model size and update rate | [Scalability tests](scale/README.md) | Starts temporary loopback agents and a Milo server |
 | Exercise the installed Ignition module | [Gateway tests](../docs/gateway-tests.md) | Creates disposable Gateways and private fixtures, including optional live and six-station runs |
 | Exercise HTTP and multipart streams | [Three live agents](#test-three-live-agents) | Starts a local Compose lab |
 | Step through conditions and time series | [Controlled mill](mill/README.md) | Advances a local Python fixture |

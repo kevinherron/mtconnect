@@ -17,7 +17,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -25,7 +26,7 @@ import java.util.function.Consumer;
  * Use try-with-resources to release outstanding requests and subscriptions.
  */
 public final class MtConnectClient implements AutoCloseable {
-  private static final ScheduledThreadPoolExecutor DEADLINE_TIMER = createDeadlineTimer();
+  private final PollingService polling;
 
   private final URI base;
   private final HttpClient http;
@@ -34,23 +35,15 @@ public final class MtConnectClient implements AutoCloseable {
   private final int maxBytes;
   private final Consumer<Exchange> releaseExchange = this::release;
   private final Set<Exchange> exchanges = new HashSet<>();
-  private final Set<Follower> followers = new HashSet<>();
+  private final Set<AgentSubscription> subscriptions = new HashSet<>();
   private boolean closed;
 
-  private static ScheduledThreadPoolExecutor createDeadlineTimer() {
-    var executor =
-        new ScheduledThreadPoolExecutor(
-            1,
-            r -> {
-              Thread t = new Thread(r, "mtconnect-deadline");
-              t.setDaemon(true);
-              return t;
-            });
-    executor.setRemoveOnCancelPolicy(true);
-    return executor;
+  PollingService polling() {
+    return polling;
   }
 
   private MtConnectClient(Builder builder) {
+    polling = builder.polling == null ? PollingService.Defaults.INSTANCE : builder.polling;
     base = builder.base;
     timeout = builder.timeout;
     http =
@@ -134,6 +127,37 @@ public final class MtConnectClient implements AutoCloseable {
     return get("assets", query, Assets.class);
   }
 
+  /**
+   * Fetch one inventory on the shared polling service. The callback receives either the decoded
+   * inventory or a failure. Closing the returned handle cancels this request only.
+   */
+  public AgentSubscription assetsAsync(int count, BiConsumer<Assets, IOException> callback) {
+    return request(
+        "assets", Query.empty().count(count), Assets.class, polling.inventories, callback);
+  }
+
+  <T extends MtConnectDocument> AgentSubscription request(
+      String operation,
+      Query query,
+      Class<T> type,
+      PollingService.Queue queue,
+      BiConsumer<T, IOException> callback) {
+    var call =
+        new AsyncRequest<>(
+            this,
+            request(query.uri(base, operation, false)),
+            type,
+            queue,
+            new ResponseBuffer(polling, maxBytes, timeout.toMillis()),
+            Objects.requireNonNull(callback));
+    synchronized (this) {
+      if (closed) throw new IllegalStateException("Client closed");
+      subscriptions.add(call);
+    }
+    call.submit();
+    return call;
+  }
+
   /** Open a multipart snapshot stream. The caller closes the stream and handles reconnection. */
   public ResponseStream streamCurrent(Query query) throws IOException {
     return stream("current", query);
@@ -172,13 +196,13 @@ public final class MtConnectClient implements AutoCloseable {
     if (closed) {
       throw new IllegalStateException("Client closed");
     }
-    followers.add(follower);
+    subscriptions.add(follower);
     follower.start();
     return follower;
   }
 
-  synchronized void release(Follower follower) {
-    followers.remove(follower);
+  synchronized void release(AgentSubscription follower) {
+    subscriptions.remove(follower);
   }
 
   private Header readObservations(String operation, Query query, Consumer<Observation> consumer)
@@ -207,10 +231,26 @@ public final class MtConnectClient implements AutoCloseable {
 
   private <T extends MtConnectDocument> T decode(
       Exchange call, HttpResponse<InputStream> response, Class<T> type) throws IOException {
-    int status = response.statusCode();
+    return parse(() -> call.body(response), response.statusCode(), type);
+  }
+
+  CompletableFuture<HttpResponse<Void>> send(HttpRequest request, ResponseBuffer buffer) {
+    return http.sendAsync(request, buffer);
+  }
+
+  <T extends MtConnectDocument> T decode(
+      HttpResponse<Void> response, ResponseBuffer buffer, Class<T> type) throws IOException {
+    buffer.checkDeadline();
+    T document = parse(() -> Exchange.decode(response, buffer.open()), response.statusCode(), type);
+    buffer.checkDeadline();
+    return document;
+  }
+
+  private <T extends MtConnectDocument> T parse(
+      Exchange.Read<InputStream> source, int status, Class<T> type) throws IOException {
     MtConnectDocument document;
-    try {
-      document = MtConnectXml.parse(call.body(response), maxBytes);
+    try (var body = source.get()) {
+      document = MtConnectXml.parse(body, maxBytes);
     } catch (IOException e) {
       if (status != 200) {
         throw new AgentException(status, null, e);
@@ -268,6 +308,12 @@ public final class MtConnectClient implements AutoCloseable {
     }
   }
 
+  private HttpRequest request(URI uri) {
+    var request = HttpRequest.newBuilder(uri).GET().timeout(timeout);
+    headers.forEach(request::header);
+    return request.build();
+  }
+
   private Exchange open(URI uri) throws IOException {
     synchronized (this) {
       if (closed) {
@@ -278,12 +324,8 @@ public final class MtConnectClient implements AutoCloseable {
       throw new InterruptedIOException("Request interrupted");
     }
 
-    var request = HttpRequest.newBuilder(uri).GET().timeout(timeout);
-    for (var header : headers.entrySet()) {
-      request.header(header.getKey(), header.getValue());
-    }
-    var pending = http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-    var call = new Exchange(pending, releaseExchange, DEADLINE_TIMER, timeout.toMillis());
+    var pending = http.sendAsync(request(uri), HttpResponse.BodyHandlers.ofInputStream());
+    var call = new Exchange(pending, releaseExchange, polling.timer, timeout.toMillis());
 
     boolean accepted;
     boolean interrupted = false;
@@ -336,17 +378,18 @@ public final class MtConnectClient implements AutoCloseable {
   /** Cancels requests, streams and subscriptions. An injected HttpClient remains caller-owned. */
   @Override
   public void close() {
-    Set<Follower> subscriptions;
+    Set<AgentSubscription> subscriptions;
     Set<Exchange> active;
     synchronized (this) {
       if (closed) {
         return;
       }
       closed = true;
-      subscriptions = Set.copyOf(followers);
+      subscriptions = Set.copyOf(this.subscriptions);
+      this.subscriptions.clear();
       active = Set.copyOf(exchanges);
     }
-    subscriptions.forEach(Follower::close);
+    subscriptions.forEach(AgentSubscription::close);
     active.forEach(Exchange::close);
   }
 
@@ -354,6 +397,7 @@ public final class MtConnectClient implements AutoCloseable {
     private final URI base;
     private final Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private HttpClient http;
+    private PollingService polling;
     private Duration timeout = Duration.ofSeconds(30);
     private int maxBytes = MtConnectXml.DEFAULT_MAX_BYTES;
 
@@ -370,6 +414,12 @@ public final class MtConnectClient implements AutoCloseable {
       this.base = base;
       headers.put("Accept", "application/xml, text/xml");
       headers.put("Accept-Encoding", "gzip, deflate");
+    }
+
+    /** Borrow a shared polling service for finite requests and HTTP deadlines. */
+    public Builder pollingService(PollingService service) {
+      polling = Objects.requireNonNull(service);
+      return this;
     }
 
     /** Supply a reusable JDK client for custom TLS, proxy, authenticator or networking settings. */

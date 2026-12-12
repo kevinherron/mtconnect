@@ -107,7 +107,7 @@ agents = [
 | `security-policies` | `[None, Basic256Sha256]` | Each policy creates an endpoint per advertised host. `Basic256Sha256`, `Aes128_Sha256_RsaOaep` and `Aes256_Sha256_RsaPss` all use SignAndEncrypt. |
 | `users` | `[]` | Empty accepts anonymous sessions. Otherwise each user needs a unique `name` and `password-env`. All have the same read access. |
 | `keystore-password-env` | Absent | Name of an environment variable holding the existing or initial PKCS#12 password. |
-| `agents` | `cpp` at `http://127.0.0.1:15000/` | Nonempty list. Each agent gets its own HTTP client, polling thread and asset refresh worker. |
+| `agents` | `cpp` at `http://127.0.0.1:15000/` | Nonempty list. Agents share 16 HTTP workers, eight processing workers and a timer. See [sizing examples](../interop/scale/README.md). |
 
 **Remove `None` before exposing the server outside the local lab.** It bypasses
 application certificate checks and opens an unencrypted anonymous endpoint.

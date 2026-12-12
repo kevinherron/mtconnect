@@ -10,6 +10,8 @@ import java.math.BigInteger;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -165,6 +167,43 @@ class FollowerTest {
       events.next(ContinuityException.class);
       events.synchronizedAt("Lathe", 2);
       assertTrue(events.next(Streams.class).observations().isEmpty());
+    }
+  }
+
+  @Test
+  void closingFromTheModelCallbackSkipsTheSnapshot() throws Exception {
+    var done = new CountDownLatch(1);
+    var workers = Executors.newSingleThreadScheduledExecutor();
+    var snapshots = new AtomicInteger();
+    try (var agent =
+            new TestAgent(
+                exchange ->
+                    send(
+                        exchange,
+                        200,
+                        exchange.getRequestURI().getPath().endsWith("/probe") ? PROBE : CURRENT));
+        var client = agent.client().pollingService(new PollingService(workers, workers)).build();
+        var subscription =
+            client.follow(
+                POLL,
+                new AgentListener() {
+                  @Override
+                  public void onModel(Devices model) {
+                    client.close();
+                    done.countDown();
+                  }
+
+                  @Override
+                  public void onCurrent(Streams current) {
+                    snapshots.incrementAndGet();
+                  }
+                })) {
+      assertTrue(done.await(3, TimeUnit.SECONDS));
+      assertFalse(
+          workers.submit(() -> Thread.currentThread().isInterrupted()).get(2, TimeUnit.SECONDS));
+      assertEquals(0, snapshots.get());
+    } finally {
+      workers.shutdownNow();
     }
   }
 

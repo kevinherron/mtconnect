@@ -45,6 +45,7 @@ final class Nodes implements UaNodeContext {
 
   private static final DataValue WAITING_FOR_INITIAL_DATA =
       new DataValue(StatusCodes.Bad_WaitingForInitialData);
+  private static final Double MINIMUM_SAMPLING_INTERVAL = 0.0;
   private static final UByte CURRENT_READ = AccessLevel.toValue(AccessLevel.CurrentRead);
   private static final UByte EVENT_NOTIFIER_NONE = ubyte(0);
   private static final UByte EVENT_NOTIFIER_SUBSCRIBE = ubyte(1);
@@ -57,7 +58,6 @@ final class Nodes implements UaNodeContext {
   final InstanceSpace space;
   final CompanionModel model;
   final AgentOptions options;
-  private volatile Set<NodeId> ids = new HashSet<>();
   private volatile List<Reference> links = new ArrayList<>();
   private volatile Map<NodeId, NodeId> typeDefinitions = new HashMap<>();
   private List<UaNode> staged = new ArrayList<>();
@@ -201,7 +201,6 @@ final class Nodes implements UaNodeContext {
     if (previous == null) {
       return null;
     }
-    Set<NodeId> prevIds = previous.ids;
     Map<NodeId, NodeId> prevTypes = previous.typeDefinitions;
     UaNodeManager prevManager = previous.manager;
     if (prevManager == null) {
@@ -209,18 +208,13 @@ final class Nodes implements UaNodeContext {
     }
     NodeId id = id(path);
     UByte expectedNotifier = notifier ? EVENT_NOTIFIER_SUBSCRIBE : EVENT_NOTIFIER_NONE;
-    if (!prevIds.contains(id)
-        || !type.equals(prevTypes.get(id))
+    if (!type.equals(prevTypes.get(id))
         || !(prevManager.get(id) instanceof UaObjectNode object)
         || !object.getBrowseName().equals(name)
         || !object.getEventNotifier().equals(expectedNotifier)) {
       return null;
     }
-    if (!ids.add(id)) {
-      throw new IllegalArgumentException("Duplicate MTConnect ID: " + id);
-    }
-    typeDefinitions.put(id, type);
-    links.add(new Reference(id, NodeIds.HasTypeDefinition, expandType(type), true));
+    registerType(id, type);
     return object;
   }
 
@@ -237,37 +231,30 @@ final class Nodes implements UaNodeContext {
     if (previous == null) {
       return null;
     }
-    Set<NodeId> prevIds = previous.ids;
     Map<NodeId, NodeId> prevTypes = previous.typeDefinitions;
     UaNodeManager prevManager = previous.manager;
     if (prevManager == null) {
       return null;
     }
     NodeId id = id(path);
-    if (!prevIds.contains(id)
-        || !type.equals(prevTypes.get(id))
+    if (!type.equals(prevTypes.get(id))
         || !(prevManager.get(id) instanceof UaVariableNode variable)
         || !variable.getBrowseName().equals(name)
         || !variable.getDataType().equals(dataType)
         || variable.getValueRank() != (array ? 1 : -1)) {
       return null;
     }
-    if (!ids.add(id)) {
-      throw new IllegalArgumentException("Duplicate MTConnect ID: " + id);
-    }
-    typeDefinitions.put(id, type);
-    links.add(new Reference(id, NodeIds.HasTypeDefinition, expandType(type), true));
+    registerType(id, type);
     return variable;
   }
 
   boolean contains(NodeId id) {
-    return ids.contains(id);
+    return typeDefinitions.containsKey(id);
   }
 
   UaNode existing(NodeId id) {
-    Set<NodeId> currentIds = ids;
     UaNodeManager currentManager = manager;
-    if (currentManager == null || !currentIds.contains(id)) {
+    if (currentManager == null || !contains(id)) {
       return null;
     }
     return currentManager.get(id);
@@ -278,7 +265,7 @@ final class Nodes implements UaNodeContext {
     if (current == null) {
       return;
     }
-    Set<NodeId> currentIds = ids;
+    Set<NodeId> currentIds = typeDefinitions.keySet();
     for (var id : currentIds) {
       if (current.get(id) instanceof UaVariableNode variable) {
         action.accept(variable);
@@ -320,13 +307,15 @@ final class Nodes implements UaNodeContext {
   }
 
   private void register(UaNode node, NodeId type) {
-    NodeId nodeId = node.getNodeId();
-    if (!ids.add(nodeId)) {
-      throw new IllegalArgumentException("Duplicate MTConnect ID: " + nodeId);
-    }
-    typeDefinitions.put(nodeId, type);
-    links.add(new Reference(nodeId, NodeIds.HasTypeDefinition, expandType(type), true));
+    registerType(node.getNodeId(), type);
     options.initialize().accept(node);
+  }
+
+  private void registerType(NodeId id, NodeId type) {
+    if (typeDefinitions.putIfAbsent(id, type) != null) {
+      throw new IllegalArgumentException("Duplicate MTConnect ID: " + id);
+    }
+    links.add(new Reference(id, NodeIds.HasTypeDefinition, expandType(type), true));
   }
 
   void link(NodeId source, NodeId type, NodeId target) {
@@ -366,20 +355,18 @@ final class Nodes implements UaNodeContext {
       }
     }
     List<Reference> currentLinks = links;
-    Set<NodeId> currentIds = ids;
+    Set<NodeId> currentIds = typeDefinitions.keySet();
     if (previous == null) {
       for (int i = 0; i < currentLinks.size(); i++) {
         addLink(live, currentLinks.get(i));
       }
     } else {
       List<Reference> prevLinksList = previous.links;
-      Set<NodeId> prevIds = previous.ids;
       Map<NodeId, NodeId> prevTypes = previous.typeDefinitions;
-      if (currentLinks.equals(prevLinksList) && currentIds.equals(prevIds)) {
+      if (currentLinks.equals(prevLinksList) && currentIds.equals(prevTypes.keySet())) {
         // A value-only inventory refresh need not remove and reinsert every reference in Milo.
         // Publish final references before releasing previous so concurrent readers see snapshots.
         links = prevLinksList;
-        ids = prevIds;
         typeDefinitions = prevTypes;
         previous.release();
       } else {
@@ -414,7 +401,7 @@ final class Nodes implements UaNodeContext {
   private void retire(Set<NodeId> retainedNodes, Set<Reference> retainedLinks) {
     UaNodeManager current = manager;
     List<Reference> currentLinks = links;
-    Set<NodeId> currentIds = ids;
+    Set<NodeId> currentIds = typeDefinitions.keySet();
     if (current != null) {
       for (int i = 0; i < currentLinks.size(); i++) {
         Reference link = currentLinks.get(i);
@@ -437,7 +424,6 @@ final class Nodes implements UaNodeContext {
 
   void release() {
     // Retained nodes still use this group as their node context.
-    ids = Set.of();
     links = List.of();
     typeDefinitions = Map.of();
     staged = List.of();
@@ -471,7 +457,7 @@ final class Nodes implements UaNodeContext {
           arrayDimensions,
           CURRENT_READ,
           CURRENT_READ,
-          0.0,
+          MINIMUM_SAMPLING_INTERVAL,
           false);
       this.owner = owner;
     }

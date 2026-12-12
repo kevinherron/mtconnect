@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.kevinherron.mtconnect.Devices;
 import com.kevinherron.mtconnect.MtConnectClient;
 import com.kevinherron.mtconnect.MtConnectXml;
+import com.kevinherron.mtconnect.PollingService;
 import com.kevinherron.mtconnect.Streams;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayInputStream;
@@ -18,6 +19,10 @@ import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -66,6 +71,7 @@ class AgentMirrorTest {
   private OpcUaServer server;
   private MtConnectNamespace namespace;
   private InstanceSpace space;
+  private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);
   private CompanionModel model;
   private NodeId root;
 
@@ -79,7 +85,7 @@ class AgentMirrorTest {
     server = new OpcUaServer(config, profile -> null);
     namespace = MtConnectNamespace.create(server);
     namespace.startup();
-    space = new InstanceSpace(server);
+    space = new InstanceSpace(server, timer);
     space.startup();
     model = new CompanionModel(space, namespace);
     server.getEventFactory().startup();
@@ -92,6 +98,7 @@ class AgentMirrorTest {
   @AfterAll
   void close() {
     space.shutdown();
+    timer.shutdownNow();
     namespace.shutdown();
     server.shutdown().join();
   }
@@ -288,6 +295,155 @@ class AgentMirrorTest {
   }
 
   @Test
+  void inventoryTasksFollowAgentLifecycleAndShareThePool() throws Exception {
+    var http = startAssetServer(new AtomicReference<>(assetsDocument("")));
+    var url = URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/");
+    var options = MtConnectBinding.AgentOptions.DEFAULT;
+    try (var client = MtConnectClient.builder(url).build();
+        var first = new AgentMirror(space, model, root, "first", client, options);
+        var second = new AgentMirror(space, model, root, "second", client, options)) {
+      var snapshot = streams(1, "");
+      var enabled = devices(PROBE_WITH_ASSETS);
+      var disabled = devices(PROBE);
+      var queue = timer.getQueue();
+
+      first.onModel(disabled);
+      first.onCurrent(snapshot);
+      assertTrue(queue.isEmpty());
+
+      first.onModel(enabled);
+      first.onCurrent(snapshot);
+      second.onModel(enabled);
+      second.onCurrent(snapshot);
+      eventually(
+          () -> {
+            assertEquals(
+                uint(0), variable("agent/first/property/AssetCount").getValue().value().value());
+            assertEquals(
+                uint(0), variable("agent/second/property/AssetCount").getValue().value().value());
+            assertEquals(2, queue.size());
+          });
+
+      first.close();
+      assertEquals(1, queue.size());
+      second.onFailure(new IOException("disconnected"));
+      assertTrue(queue.isEmpty());
+
+      second.onModel(enabled);
+      second.onCurrent(snapshot);
+      eventually(
+          () -> {
+            assertEquals(
+                uint(0), variable("agent/second/property/AssetCount").getValue().value().value());
+            assertEquals(1, queue.size());
+          });
+      second.onModel(disabled);
+      second.onCurrent(snapshot);
+      assertTrue(queue.isEmpty());
+    } finally {
+      http.stop(0);
+    }
+  }
+
+  @Test
+  void periodicInventoryDoesNotWaitForTheMirrorLock() throws Exception {
+    var requests = new AtomicInteger();
+    var http = startAssetServer(new AtomicReference<>(assetsDocument("")), requests);
+    var url = URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/");
+    try (var client = MtConnectClient.builder(url).build();
+        var mirror =
+            new AgentMirror(
+                space, model, root, "timer", client, MtConnectBinding.AgentOptions.DEFAULT)) {
+      mirror.onModel(devices(PROBE_WITH_ASSETS));
+      mirror.onCurrent(streams(1, ""));
+      eventually(() -> assertEquals(1, requests.get()));
+
+      // Run the scheduled trigger now, while another thread holds the mirror during an update.
+      synchronized (mirror) {
+        Runnable trigger = timer.getQueue().element();
+        assertTrue(timer.remove(trigger));
+        timer.execute(trigger);
+        timer.submit(() -> {}).get(2, TimeUnit.SECONDS);
+      }
+      eventually(() -> assertEquals(2, requests.get()));
+    } finally {
+      http.stop(0);
+    }
+  }
+
+  @Test
+  void invalidatingQueuedAndActiveInventoryLetsRecoveryProceedWithoutWaitingForOldBodies()
+      throws Exception {
+    var entered = new CountDownLatch(8);
+    var release = new CountDownLatch(1);
+    var queries = new LinkedBlockingQueue<String>();
+    var handlers = Executors.newCachedThreadPool();
+    var workers = Executors.newFixedThreadPool(2);
+    var deadlines = new ScheduledThreadPoolExecutor(1);
+    var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    http.setExecutor(handlers);
+    http.createContext(
+        "/assets",
+        exchange -> {
+          try (exchange) {
+            String query = exchange.getRequestURI().getQuery();
+            queries.add(query);
+            byte[] bytes = assetsDocument("").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            if (entered.getCount() != 0) {
+              exchange.getResponseBody().flush();
+              entered.countDown();
+              try {
+                release.await(10, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+              }
+            }
+            exchange.getResponseBody().write(bytes);
+          }
+        });
+    http.start();
+    var url = URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/");
+    var options = MtConnectBinding.AgentOptions.DEFAULT;
+    try (var client =
+            MtConnectClient.builder(url)
+                .pollingService(new PollingService(workers, deadlines))
+                .build();
+        var active = new AgentMirror(space, model, root, "active", client, options);
+        var queued = new AgentMirror(space, model, root, "queued", client, options)) {
+      for (int i = 0; i < 7; i++) client.assetsAsync(1, (assets, error) -> {});
+      var snapshot = streams(1, "");
+      active.onModel(devices(PROBE_WITH_ASSETS));
+      active.onCurrent(snapshot);
+      assertTrue(entered.await(5, TimeUnit.SECONDS));
+      queries.clear();
+
+      // All inventory slots are occupied. Disable assets while this request is still queued.
+      queued.onModel(devices(PROBE_WITH_ASSETS.replace("10", "20")));
+      queued.onCurrent(snapshot);
+      queued.onModel(devices(PROBE));
+      queued.onCurrent(snapshot);
+
+      active.onFailure(new IOException("disconnected"));
+      active.onModel(devices(PROBE_WITH_ASSETS));
+      active.onCurrent(snapshot);
+      assertEquals("count=10", queries.poll(3, TimeUnit.SECONDS));
+      eventually(
+          () ->
+              assertTrue(
+                  variable("agent/active/property/AssetCount").getValue().statusCode().isGood()));
+      assertTrue(queries.isEmpty());
+    } finally {
+      release.countDown();
+      http.stop(0);
+      handlers.shutdownNow();
+      workers.shutdownNow();
+      deadlines.shutdownNow();
+    }
+  }
+
+  @Test
   void onSampleIsNotBlockedWhileAssetPrepareRunsConcurrently() throws Exception {
     String toolXml =
         assetsDocument(
@@ -299,7 +455,8 @@ class AgentMirrorTest {
             </CuttingTool>
             """);
     var payload = new AtomicReference<>(toolXml);
-    var http = startAssetServer(payload);
+    var requests = new AtomicInteger();
+    var http = startAssetServer(payload, requests);
     var prepareEntered = new CountDownLatch(1);
     var releasePrepare = new CountDownLatch(1);
     var options =
@@ -346,6 +503,18 @@ class AgentMirrorTest {
               .getNodeManager()
               .containsNode(new NodeId(space.getNamespaceIndex(), "agent/concurrent/asset/01")));
 
+      // Only one additional fetch should run after the current inventory commits.
+      payload.set(toolXml.replace(">86<", ">91<"));
+      for (int i = 11; i < 21; i++) {
+        mirror.onSample(
+            streams(
+                i + 1,
+                """
+                <Events><AssetChanged timestamp="2025-01-01T00:00:02Z" dataItemId="asset" sequence="%d">01</AssetChanged></Events>
+                """
+                    .formatted(i)));
+      }
+      assertEquals(1, requests.get());
       releasePrepare.countDown();
 
       eventually(
@@ -354,11 +523,12 @@ class AgentMirrorTest {
                 uint(1),
                 variable("agent/concurrent/property/AssetCount").getValue().value().value());
             assertEquals(
-                86d,
+                91d,
                 variable("agent/concurrent/asset/01/LifeCycle/ToolLife/MINUTES")
                     .getValue()
                     .value()
                     .value());
+            assertEquals(2, requests.get());
           });
     } finally {
       releasePrepare.countDown();
@@ -380,6 +550,7 @@ class AgentMirrorTest {
                 </CuttingTool>
                 """));
     var http = startAssetServer(payload);
+    var workers = new ForkJoinPool(2);
     var pauseTarget = new AtomicReference<String>();
     var prepareEntered = new AtomicReference<CountDownLatch>();
     var releasePrepare = new AtomicReference<CountDownLatch>();
@@ -403,6 +574,7 @@ class AgentMirrorTest {
     try (var client =
             MtConnectClient.builder(
                     URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/"))
+                .pollingService(new PollingService(workers, timer))
                 .build();
         var mirror = new AgentMirror(space, model, root, "stale", client, options)) {
       mirror.onModel(devices(PROBE_WITH_ASSETS));
@@ -463,8 +635,7 @@ class AgentMirrorTest {
       mirror.onFailure(new IOException("disconnected"));
       assertEquals(StatusCodes.Bad_NoCommunication, minutes.getValue().statusCode().value());
 
-      // Release the stale prepare; then reconnect with a newer value (39) to flush the executor.
-      releaseA.countDown();
+      // A fresh inventory must be able to commit while the stale prepare is still paused.
       payload.set(
           assetsDocument(
               """
@@ -485,7 +656,10 @@ class AgentMirrorTest {
             assertTrue(minutes.getValue().statusCode().isGood());
             assertEquals(39d, minutes.getValue().value().value());
           });
+      releaseA.countDown();
+      assertTrue(workers.awaitQuiescence(5, TimeUnit.SECONDS));
 
+      assertEquals(39d, minutes.getValue().value().value());
       assertFalse(
           space
               .getNodeManager()
@@ -527,6 +701,7 @@ class AgentMirrorTest {
           variable("agent/stale/property/AssetCount").getValue().statusCode().value());
 
       releaseB.countDown();
+      assertTrue(workers.awaitQuiescence(5, TimeUnit.SECONDS));
 
       payload.set(
           assetsDocument(
@@ -560,6 +735,7 @@ class AgentMirrorTest {
       if (latch != null) {
         latch.countDown();
       }
+      workers.shutdownNow();
       http.stop(0);
     }
   }
@@ -574,10 +750,16 @@ class AgentMirrorTest {
   }
 
   private static HttpServer startAssetServer(AtomicReference<String> xml) throws IOException {
+    return startAssetServer(xml, new AtomicInteger());
+  }
+
+  private static HttpServer startAssetServer(AtomicReference<String> xml, AtomicInteger requests)
+      throws IOException {
     var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     http.createContext(
         "/assets",
         exchange -> {
+          requests.incrementAndGet();
           byte[] body = xml.get().getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().set("Content-Type", "application/xml");
           exchange.sendResponseHeaders(200, body.length);

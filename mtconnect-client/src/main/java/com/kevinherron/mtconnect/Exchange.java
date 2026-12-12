@@ -73,21 +73,23 @@ final class Exchange implements AutoCloseable {
 
   // Construct the decoder under a read deadline. GZIPInputStream reads the header immediately.
   InputStream body(HttpResponse<InputStream> response) throws IOException {
-    String encoding = response.headers().firstValue("Content-Encoding").orElse("identity");
-    InputStream raw = response.body();
-    InputStream stream =
-        switch (encoding.trim().toLowerCase(Locale.ROOT)) {
-          case "identity" -> raw;
-          case "gzip", "x-gzip" -> new GZIPInputStream(raw, DECODE_BUFFER_SIZE);
-          case "deflate" -> new DeflateInputStream(raw);
-          default -> throw new MtConnectParseException("Unsupported Content-Encoding " + encoding);
-        };
+    InputStream stream = decode(response, response.body());
     decoded = stream;
     if (closed.get()) {
       stream.close();
       throw new IOException("Response closed");
     }
     return stream;
+  }
+
+  static InputStream decode(HttpResponse<?> response, InputStream raw) throws IOException {
+    String encoding = response.headers().firstValue("Content-Encoding").orElse("identity");
+    return switch (encoding.trim().toLowerCase(Locale.ROOT)) {
+      case "identity" -> raw;
+      case "gzip", "x-gzip" -> new GZIPInputStream(raw, DECODE_BUFFER_SIZE);
+      case "deflate" -> new DeflateInputStream(raw);
+      default -> throw new MtConnectParseException("Unsupported Content-Encoding " + encoding);
+    };
   }
 
   // HttpRequest.timeout stops at the headers when using BodyHandlers.ofInputStream.
@@ -178,7 +180,7 @@ final class Exchange implements AutoCloseable {
         armed = false;
       }
       if (task != null) {
-        task.cancel(false);
+        PollingService.cancelTimer(timer, task);
       }
 
       release.accept(this);

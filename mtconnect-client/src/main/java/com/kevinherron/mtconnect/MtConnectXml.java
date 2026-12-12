@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.function.Consumer;
 import javax.xml.XMLConstants;
 import javax.xml.namespace.QName;
@@ -30,8 +31,8 @@ public final class MtConnectXml {
       Comparator.comparing(Observation::sequence);
   private static final List<String> EMPTY_TEXT = List.of("");
   private static final int MAX_REUSED_DOCUMENTS = 4096;
-  private static final ThreadLocal<ReusableFactory> FACTORY =
-      ThreadLocal.withInitial(ReusableFactory::new);
+  // Host workers outlive this module. Never attach a driver class to a borrowed thread.
+  private static final ArrayBlockingQueue<ReusableFactory> FACTORIES = new ArrayBlockingQueue<>(16);
 
   private MtConnectXml() {}
 
@@ -123,34 +124,19 @@ public final class MtConnectXml {
 
   static MtConnectDocument decode(InputStream input, int maxBytes, Consumer<Observation> consumer)
       throws IOException {
-    ReusableFactory holder = FACTORY.get();
-    if (holder.inUse) {
-      return decode(createFactory(false), input, maxBytes, consumer);
+    ReusableFactory holder = FACTORIES.poll();
+    if (holder == null) holder = new ReusableFactory();
+    // Only return a factory after a successful read. Nested reads borrow a different factory.
+    MtConnectDocument document = decode(holder.factory, input, maxBytes, consumer);
+    if (++holder.documents < MAX_REUSED_DOCUMENTS) {
+      FACTORIES.offer(holder);
     }
-    holder.inUse = true;
-    try {
-      MtConnectDocument document = decode(holder.factory, input, maxBytes, consumer);
-      if (++holder.documents >= MAX_REUSED_DOCUMENTS) {
-        holder.reset();
-      }
-      return document;
-    } catch (IOException | RuntimeException e) {
-      holder.reset();
-      throw e;
-    } finally {
-      holder.inUse = false;
-    }
+    return document;
   }
 
   private static final class ReusableFactory {
-    XMLInputFactory factory = createFactory(true);
+    final XMLInputFactory factory = createFactory(true);
     int documents;
-    boolean inUse;
-
-    void reset() {
-      factory = createFactory(true);
-      documents = 0;
-    }
   }
 
   static MtConnectDocument decode(

@@ -290,8 +290,20 @@ value. The binding does not infer a percentage or evaluate alarms.
 
 ### Refresh and quality
 
-Inventory refresh runs after synchronization, on AssetAdded, AssetChanged
-and AssetRemoved, and every 30 seconds. The request uses advertised capacity
+The binding requests an inventory after synchronization and on AssetAdded,
+AssetChanged and AssetRemoved. Periodic refresh starts 30–45 seconds after
+synchronization and repeats every 30 seconds. The scheduler triggers
+refreshes without waiting for the mirror lock. The client fetches each
+inventory asynchronously. Each polling service allows eight outstanding
+inventory requests independently of the sample and synchronization limits.
+Shared processing workers parse and apply the results. Each agent can have
+one active refresh and one pending refresh, even during a burst of asset events.
+
+Disconnecting or installing a new probe cancels queued and active inventory
+requests. A late response cannot change the replacement inventory, its
+quality or the new synchronization's pending refresh.
+
+The request uses advertised capacity
 up to 100,000 records or 1,024 when capacity is unknown. If the probe reports
 `assetBufferSize="0"`, the binding clears the inventory, sets `AssetCount`
 to zero and skips asset requests. An inventory shorter

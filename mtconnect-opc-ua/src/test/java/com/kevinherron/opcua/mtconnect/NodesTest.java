@@ -147,6 +147,27 @@ class NodesTest {
   }
 
   @Test
+  void retainedAndNewNodesShareOneIdIndex() {
+    var original = new Nodes(space, model);
+    var node = original.object("duplicate", original.local("Obj"), NodeIds.FolderType, false);
+    original.install(null);
+    try {
+      var next = original.newGroup();
+      assertSame(
+          node,
+          next.retainObject(
+              original, "duplicate", node.getBrowseName(), NodeIds.FolderType, false));
+      assertTrue(next.contains(node.getNodeId()));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> next.object("duplicate", node.getBrowseName(), NodeIds.BaseObjectType, false));
+    } finally {
+      original.remove();
+    }
+    assertFalse(original.contains(node.getNodeId()));
+  }
+
+  @Test
   void retainObjectMatchesIdentityTypeBrowseNameAndNotifierAcrossGenerations() {
     var live = space.getNodeManager();
 
