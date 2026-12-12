@@ -67,3 +67,8 @@ only in an isolated Compose project. It modifies assets and restarts a container
 Use the [read-only verifier](interop/comprehensive/VERIFIER.md) for existing hosts.
 Keep captures under an ignored `target/` directory. Check new fixtures for
 credentials, equipment identifiers and redistribution rights before tracking them.
+
+For optional desktop checks with Nova, the private Swing OPC UA client, follow
+the [desktop guide](interop/desktop/README.md). Both labs use
+[run-ui](interop/desktop/run-ui) to run the pinned `ui-sandbox` CLI through
+mise. Run `interop/desktop/ui config check` to verify the setup.
