@@ -204,7 +204,7 @@ class MtConnectBindingTest {
     }
   }
 
-  private static DataItem item(
+  static DataItem item(
       OpcUaServer server, NodeId id, double interval, LinkedBlockingQueue<DataValue> samples) {
     // Periodic items are retained even when disabled. These test items have no session.
     return new MonitoredDataItem(

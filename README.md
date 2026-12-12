@@ -18,7 +18,7 @@ operations against C++ and .NET agents serving XML 1.3, 2.3 and 2.7.
 
 The OPC UA binding targets OPC 30070-1 release 2.00 with errata 2.00.01 and
 Amendment 1. Some newer native features have no companion type. The
-browsable asset inventory is a project
+[browsable asset inventory](docs/coverage.md#asset-mapping) is a project
 extension. This project is under development and makes no certification claim.
 
 ## Build and test

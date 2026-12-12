@@ -191,10 +191,11 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     try {
       var response = client.assets(count);
       synchronized (this) {
-        if (!closed
-            && generation == expected
-            && response.header().instanceId().equals(probe.header().instanceId())) {
-          assets.update(response);
+        if (!closed && generation == expected) {
+          if (!response.header().instanceId().equals(probe.header().instanceId())) {
+            throw new IOException("Asset inventory belongs to a different agent instance");
+          }
+          assets.update(response, count);
           status.inventoryUpdated(assets.size());
           graph.resolveAssetTypes(assets);
         }

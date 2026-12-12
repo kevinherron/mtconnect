@@ -4,7 +4,9 @@ The XML version an agent serves and the version of the OPC UA companion model
 are independent. The [Java client](client.md#native-specification-coverage)
 can read newer MTConnect documents even when the [binding](binding.md) has
 no published type for a particular field. Device and data item declaration XML
-remains available for those fields.
+remains available for those fields. See [native support](#native-mtconnect),
+[companion requirements](#opc-30070-1-server), [structured assets](#asset-mapping)
+and [known limits](#known-limits-and-interpretation).
 
 ## Native MTConnect
 
@@ -14,7 +16,7 @@ remains available for those fields.
 | Streaming | Multipart current and sample streams, heartbeat, legacy frequency and automatic recovery for followers. | Each part needs a Content-Length. Continuity checks require an unfiltered feed. Recovery cannot restore observations lost to a buffer overrun. |
 | Device model | Devices, components, data items, references, compositions and qualified vendor extensions. | Specialized configurations remain accessible as XML. |
 | Observations | Samples, events and conditions, including discrete values, scalar time series, data sets and tables. | The parser checks required fields but does not validate every XSD restriction or vocabulary. |
-| Assets | Lookup, identity, lifecycle notifications and full asset XML. | Specialized asset types use the XML tree. A partial response cannot establish removal. |
+| Assets | Lookup, identity, lifecycle notifications and full asset XML. | The native client retains the XML tree. The [shared UA binding](#asset-mapping) projects its fields. A partial response cannot establish removal. |
 | Interfaces | Components and observations expose equipment state. | No equipment commands or write-back. |
 
 ## OPC 30070-1 server
@@ -33,11 +35,53 @@ the specification requirement. The project makes no certification claim.
 | AssetChanged and AssetRemoved | Optional | Emit `MTAssetEventType` with `AssetEventDataType`. The browsable inventory is an extension. |
 | Message | Mandatory | Expose the last `MessageDataType` value and emit `MTMessageEventType` from the variable. |
 | Condition | Mandatory | Track simultaneous activations by ConditionId. Publish severity, state, quality and retention. The standalone server supports condition refresh. |
-| Condition branches | Superseded | Apply Amendment 1 with a distinct ConditionId per activation and a null BranchId. |
+| Condition branches | Optional, superseded | Apply Amendment 1 with a distinct ConditionId per activation and a null BranchId. |
 | Three-space sample | Mandatory | Publish three coordinates using `MTThreeSpaceSampleType` and `ThreeSpaceSampleDataType`. |
 | Class and subclass references | Mandatory | Resolve probe types and subtypes through `HasMTClassType` and `HasMTSubClassType`. |
 | Metadata | Mandatory | Expose typed properties, constraints, filters, compositions, source links, descriptions and sensor channels. |
 | Engineering units | Mandatory | Apply Tables 10 and 11 for unit codes, labels and descriptions. Publish EURange for bounded scalar values. |
+
+## Asset mapping
+
+The [structured inventory](binding.md#structured-assets) is a project extension.
+[Model sources and version differences](asset-model.md) cover the 2.8 normative
+model, 2.7 XML schema, earlier releases and deployed agent behavior. Every
+standard asset below has an ObjectType named `MT` + native name + `Type`.
+Field names below follow XML. The binding capitalizes standard attribute names
+for Properties and uses String for identifiers, free text and vocabulary
+tokens unless indicated. It does not synthesize missing optional fields.
+
+| Native scope | UA representation |
+| --- | --- |
+| All assets | AssetId, AssetType, Timestamp (DateTime), DeviceUuid, Hash, Xml, Description, Model, SerialNumber, Station, Manufacturers (String array split on commas), Removed (Boolean when present). The inventory omits removed assets. |
+| CuttingTool, CuttingToolArchetype | ToolId, CuttingToolDefinition with Format and content, LifeCycle. A tool can carry CuttingToolArchetypeReference with Source and a local HasMTReference. |
+| LifeCycle | CutterStatus (String array), ReconditionCount and MaximumCount (UInt32), ProgramToolGroup, ProgramToolNumber, ConnectionCodeMachineSide, Location, ToolLife, ProcessSpindleSpeed (rpm), ProcessFeedRate (mm/s), CuttingItems, Measurements. Location has Type, signed Int32 overlaps, Turret, ToolMagazine, ToolRack, ToolBar and AutomaticToolChanger. |
+| CuttingItems and CuttingItem | Count (UInt32), Indices, ItemId, Grade, Manufacturers (String array), Description, Locus, CutterStatus, ProgramToolGroup, ProgramToolNumber, ItemLife and Measurements. A range of indices describes one item entry. |
+| ToolLife, legacy CuttingToolLife and ItemLife | MTToolLifeType (Double), Type, CountDirection, Initial, Limit, Warning (last three Double). Minutes and wear use minutes and millimeters respectively. PART_COUNT is unitless. |
+| Tool and item measurements | MTMeasurementType (Double), Code, Units, NativeUnits, SignificantDigits (Int32), Minimum, Maximum, Nominal (Double). Standard geometry uses mm, angles and orientation use degrees, tool Weight uses grams. Includes the earlier spellings of IncribedCircleDiameter and CuttingReferencePoiint. |
+| RawMaterial | Name, ContainerType, ProcessKind, Form, HasMaterial (Boolean), ManufacturingDate, FirstUseDate, LastUseDate (DateTime). Initial and current volumes (Double, mm³), dimensions (Double array, one to three mm values), quantities (UInt32). Material has ID, name, type, lot, manufacturer, date and codes. |
+| FileArchetype, File | Name, MediaType, ApplicationCategory, ApplicationType, FileProperties by name, FileComments by timestamp (DateTime). File adds Size (UInt64 bytes), VersionId, State, FileLocation with Href and qualified XLink attributes, Signature, PublicKey, Destinations, CreationTime and ModificationTime (DateTime). No file transfer. |
+| QIFDocumentWrapper | QifDocumentType and QIFDocument Object. Project the embedded document generically without assigning QIF-specific types. |
+| ComponentConfigurationParameters | ParameterSets by name, Parameters by identifier, name, units and String Value. Minimum, Maximum and Nominal are Double. Attribute encodings use MinimumAttribute, MaximumAttribute and NominalAttribute to distinguish them from elements. |
+| Fixture, Pallet | IDs, numbers (Int32), pallet Type, ClampingMethod, MountingMethod, manufacture, calibration and inspection dates (DateTime). Weight, Height, Width, Length, Swing and Loaded variants use Double with reported units. |
+| Part, PartArchetype | Family, Drawing, Revision. Part adds NativeId, part, unique and group identifiers with type, step reference and timestamp (DateTime). Archetypes group customers with ID, name, address and description. |
+| Process, ProcessArchetype | Revision, targets, routing or routings, steps, activity groups and activities. IDs, precedence (Int32), sequence (UInt64), optional flags (Boolean), StartTime (DateTime), Duration (Double). Target requirement entries and cells use generic mapping. |
+| Task, TaskArchetype | TaskType, collaborators and coordinator. TaskState, parent and archetype IDs and nested tasks on Task. Priority (Int32), targets and subtask references with group, order (Int32), parallel and optional flags (Boolean) on the archetype. |
+| Unknown assets, Configuration and nested extensions | MTAssetType for unknown roots. Recursively map Objects, leaf String Variables and qualified attribute Properties. Keep direct mixed text, repeats and empty elements. No lexical numeric inference. |
+| XML-only detail | Interleaving of mixed content, content omitted by [expansion limits](binding.md#resource-limits) and original lexical forms of converted values remain in Xml. No second serialized copy of QIF or tool definitions. |
+
+Explicit `units` override measurement defaults. The binding maps known units
+to namespace-zero `EngineeringUnits` (EUInformation) and retains any unknown
+label with unit ID −1. A valid pair of increasing minimum and maximum values
+adds `EURange`. A missing reading with a nominal value reports `Bad_NoData`.
+Dates without time use midnight UTC. See the
+[declarations](../mtconnect-opc-ua/src/main/java/com/kevinherron/opcua/mtconnect/AssetModel.java)
+for the complete measurement vocabulary.
+
+### Asset verification
+
+[AssetInventoryTest](../mtconnect-opc-ua/src/test/java/com/kevinherron/opcua/mtconnect/AssetInventoryTest.java)
+uses native XML and Milo in memory.
 
 ## Known limits and interpretation
 
@@ -48,5 +92,9 @@ the specification requirement. The project makes no certification claim.
   no defined framing and returns `Bad_DecodingError`.
 * **Namespaces.** Use the NodeSet model URI ending in `/v2/` to resolve identifiers.
   The published namespace metadata retains its `/2.0/` spelling.
+* **Inventory.** The binding requests a single page of at most 100,000 assets.
+  An incomplete response can leave asset values with bad quality even when
+  observations are current. See [inventory refresh](binding.md#refresh-and-quality)
+  and [field limits](binding.md#resource-limits).
 * **Events.** Controlled vocabulary variables follow the NodeSet's
   `MultiStateDiscreteType`.

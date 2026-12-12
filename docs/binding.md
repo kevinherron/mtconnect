@@ -90,7 +90,7 @@ the model. The generated classes describe UA structures, types and codecs. Brows
 standard UA nodes and follow their type definitions and references to inspect instances.
 
 Browse **Objects → MTConnectDevices → cell-1** for the example above. Each
-agent folder holds [diagnostics](#agent-diagnostics), Assets
+agent folder holds [diagnostics](#agent-diagnostics), [Assets](#structured-assets)
 and one `MTDeviceType` instance per Device or Agent in the probe. Two agents can
 report the same device UUID without sharing nodes. For example, the Mazak X
 position on `cell-1` has the following ExpandedNodeId.
@@ -209,13 +209,153 @@ span two model generations. A removed item reports Bad_NodeIdUnknown to subscrib
 The agent folder, Connected, condition summary properties, Declaration XML on devices
 and items, configuration XML and the browsable inventory are implementation extensions.
 
-## Assets
+## Structured assets
 
-Assets store full native XML, identity and optional device and hash metadata.
-An asset with a known device UUID also receives a HasMTReference from that device.
-Inventory refresh runs independently after synchronization, on asset events and every
-30 seconds. It requests the advertised capacity up to 100,000 records, or 1,024
-when capacity is unknown. A response smaller than its declared total cannot prove
-removal. The binding rejects that update and marks the previous inventory XML bad.
-Missing counts make truncation harder to detect. Large inventories can also exceed
-the configured HTTP document limit. Increase it only after considering memory usage.
+Browse **MTConnectDevices → agent ID → Assets**. The folder organizes one
+read-only Object per active asset. Follow `Organizes` and inspect
+`HasTypeDefinition`. A recognized asset has a subtype of `MTAssetType`.
+An unknown asset uses `MTAssetType` itself. Filtering for `FolderType` misses
+both. Each object includes its identity properties and `Xml`. The [mapping matrix](coverage.md#asset-mapping)
+lists native fields and [model notes](asset-model.md) explain the specification scope.
+
+This abbreviated example uses the [recorded Mazak tool](../mtconnect-client/src/test/resources/MTConnectAssets_2.0.xml).
+
+```text
+Assets
+└── CuttingTool[M8015P520ZN1.77]                MTCuttingToolType
+    ├── AssetId                               String    "M8015P520ZN1.77"
+    ├── DeviceUuid                            String    "Mazak"
+    ├── LifeCycle                             MTCuttingToolLifeCycleType
+    │   ├── CutterStatus                      String[]  ["USED"]
+    │   ├── Location                          String    "77"
+    │   │   └── Type                          String    "POT"
+    │   └── CuttingItems
+    │       └── CuttingItem[1]                MTCuttingItemType
+    │           ├── Description               String    "FACE MILL"
+    │           ├── ItemLife[MINUTES]         Double    6164.917
+    │           │   ├── CountDirection        String    "UP"
+    │           │   └── Warning               Double    80
+    │           ├── ItemLife[PART_COUNT]      Double    15
+    │           └── Measurements
+    │               ├── CuttingDiameter       Double    49.9999
+    │               │   ├── Nominal           Double    50.038
+    │               │   └── EngineeringUnits  EUInformation (mm)
+    │               └── FunctionalLength      Double    148.0612
+    └── Xml                                   String
+```
+
+In the [controlled mill lab](../interop/mill/README.md), use the agent ID
+`fixture`. Monitor the [EM-12](../interop/mill/tool.xml) counter at
+`nsu=urn:mtconnect:instances;s=agent/fixture/asset/EM-12/LifeCycle/ToolLife/MINUTES`.
+This is a scalar Double. Read `CountDirection`, `Initial`, `Warning` and
+`Limit` when present before configuring alarms. A value in minutes can
+represent time used or time remaining. A zero warning or limit is a supplied
+value. The binding does not infer a percentage or evaluate alarms.
+
+### Types and identity
+
+* The project owns the asset types and declarations in `urn:mtconnect:instances`.
+  Browse `BaseObjectType → MTAssetType` via `HasSubtype`. Type NodeIds are
+  `type/MTAssetType`, `type/MTCuttingToolType` and so on. `AssetId`, `AssetType`,
+  `Timestamp` and `Xml` are mandatory. Other declarations use Optional or
+  OptionalPlaceholder to accommodate earlier and incomplete documents.
+  Composite components have ObjectTypes. `MTToolLifeType` and `MTMeasurementType`
+  derive from `BaseAnalogType`. Both expose Double values without requiring a range.
+* Follow `HasComponent` for fields and nested entities and `HasProperty` for
+  metadata. A known device has a `HasMTReference` to its assets. A tool gets
+  the same reference to a matching local cutting tool archetype by explicit
+  asset ID. A reference with a nonblank `source` stays external. Neither
+  a matching `toolId` nor a URI triggers a lookup on another agent.
+* Standard component NodeIds append the browse label and then the encoded
+  key as separate path segments. `CuttingToolLifeCycle` uses `LifeCycle`.
+  A cutting item uses its full `indices` string, including ranges. A counter
+  uses `type` and a measurement uses its local name and optional `code`.
+  Two item counters can therefore share a type without sharing a value.
+  Other collections use native identifiers such as parameter identifier,
+  file property name, comment timestamp, routing ID and step ID.
+* For an unrecognized element, browse the Object's children or read the
+  leaf String directly. Attributes use `@name`. A mixed-content Object has
+  a `#text` String for concatenated direct text. Empty generic leaves are
+  empty Strings. Empty recognized containers stay Objects. A scalar with
+  extensions retains its value and exposes those extensions as children.
+  Components append `element/{namespace}/{localName}` and attributes append
+  `attribute/{namespace}/{localName}`. The namespace is the encoded URI,
+  `~native` for the document vocabulary or `~none` for an empty namespace
+  inside a qualified document. Qualified BrowseNames use registered URIs.
+  Generic keys use `id`, `itemId`, `key`, `name`, `identifier` or `assetId`.
+  Remaining duplicates append `/#2`, `/#3`, etc. Only those ties depend on
+  sibling order. Prefix changes do not change the namespace identity.
+
+### Refresh and quality
+
+Inventory refresh runs after synchronization, on AssetAdded, AssetChanged
+and AssetRemoved, and every 30 seconds. The request uses advertised capacity
+up to 100,000 records or 1,024 when capacity is unknown. If the probe reports
+`assetBufferSize="0"`, the binding clears the inventory, sets `AssetCount`
+to zero and skips asset requests. An inventory shorter
+than its declared count, duplicate active IDs, or a full page without a count
+that would drop previous IDs cannot establish a replacement. A short response
+without a count may still hide truncation. The observation stream can remain
+connected when the inventory service fails. A different agent instance or a
+changed probe model clears the old inventory before the next refresh.
+
+The binding stages the new graph, reuses matching Variables and removes
+obsolete fields and references. Each good value carries the asset timestamp.
+Missing fields have no node. Empty numeric values, including nominal-only
+measurements, return `Bad_NoData`. Invalid typed values return
+`Bad_DecodingError` locally. Metadata remains independently readable.
+A change in engineering units or range sets SemanticsChanged. On failure,
+`AssetCount`, `Xml` and structured values report `Bad_NoCommunication`.
+The asset ID and type remain readable. The next complete response restores
+quality even when the asset content is identical. Removal invalidates a
+monitored field with `Bad_NodeIdUnknown`. A surviving monitored item follows
+the same ID on re-addition. Browse again to discover new fields. A multi-node
+read during refresh can span two inventories.
+
+### Resource limits
+
+The client first applies its [document limits](client.md#transport-and-resource-limits).
+The binding budgets up to 4,096 extra fields per asset and 100,000 per agent.
+It reserves existing unchanged structures first and allocates remaining space
+in asset ID order. It retries inventory-limited projections as space becomes
+available. The asset envelope, identity, timestamp, hash, device UUID and XML
+stay available outside the field budget. Nested expansion stops at 24 levels.
+The binding limits individual expanded text and attribute values to 65,536
+Java characters, status input to 4,096 children and component paths to 3,950
+characters to leave room for property IDs. Oversized or omitted content stays
+in `Xml`. Affected assets expose `StructureTruncated = true`. Long BrowseNames
+use the same digest scheme as long NodeId segments.
+
+Embedded documents can register up to 256 additional namespace URIs of at
+most 512 characters per binding. Further URIs use a qualified label in the
+instance namespace. Their URI still participates in the NodeId. The original
+XML property preserves the [client's element model](client.md), including
+namespace bindings and ordered mixed content. It does not preserve lexical
+formatting, comments or processing instructions. No file URL, schema location
+or embedded document is fetched.
+
+### Inventory refresh cost
+
+A loopback benchmark compared the XML-only asset inventory at `fc2a9e6` with
+the structured mapping. The smaller inventory used the [49 Mazak and 17 Okuma tools](../mtconnect-client/src/test/resources/MTConnectAssets_2.0.xml).
+The larger one used 16 copies with distinct asset IDs. Each changed tool
+received a new `MINUTES` value and timestamp.
+
+| Tools | Mapping | Asset nodes | Retained heap (MiB) | Unchanged (ms) | One changed (ms) | All changed (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 66 | XML only | 330 | 0.86 | 0.32 | 0.28 | 1.55 |
+| 66 | Structured | 2,521 | 3.73 | 0.65 | 0.66 | 6.00 |
+| 1,056 | XML only | 5,280 | 13.80 | 9.88 | 9.47 | 28.93 |
+| 1,056 | Structured | 40,336 | 59.70 | 11.04 | 11.34 | 137.23 |
+
+The binding skips unchanged assets and reuses matching Variables and references.
+Reusing references cut the time to update all 1,056 structured tools from
+230 ms to 137 ms. Changing one tool still requires comparing the full inventory.
+
+Times cover `AssetInventory.update` after each fresh HTTP fetch and XML parse.
+They are medians of three warmed JVM runs with 31 iterations for 66 tools and
+17 for 1,056. Retained heap measures the difference in live bytes after full
+GC with the inventory loaded and cleared. The test used Java 17, a 1 GiB heap,
+Serial GC and Milo 1.1.8 without subscribers. Actual costs depend on asset
+structure, host and subscription load. These figures exclude peak heap use
+and Gateway overhead.

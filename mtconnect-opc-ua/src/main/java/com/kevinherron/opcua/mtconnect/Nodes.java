@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
@@ -37,8 +38,8 @@ final class Nodes implements UaNodeContext {
   final InstanceSpace space;
   final CompanionModel model;
   final AgentOptions options;
-  private final Set<NodeId> ids = new HashSet<>();
-  private final List<Reference> links = new ArrayList<>();
+  private Set<NodeId> ids = new HashSet<>();
+  private List<Reference> links = new ArrayList<>();
   private volatile UaNodeManager manager = new UaNodeManager();
 
   Nodes(InstanceSpace space, CompanionModel model) {
@@ -131,6 +132,44 @@ final class Nodes implements UaNodeContext {
     return node;
   }
 
+  /**
+   * Retain the live node and its host filters. Its value must only change after staging succeeds.
+   */
+  UaVariableNode retainVariable(
+      Nodes previous,
+      String path,
+      QualifiedName name,
+      NodeId type,
+      NodeId dataType,
+      boolean array) {
+    NodeId id = id(path);
+    if (previous == null
+        || !previous.ids.contains(id)
+        || !(previous.manager.get(id) instanceof UaVariableNode variable)
+        || !variable.getBrowseName().equals(name)
+        || !variable.getDataType().equals(dataType)
+        || variable.getValueRank() != (array ? 1 : -1)) {
+      return null;
+    }
+    var definition = new Reference(id, NodeIds.HasTypeDefinition, type.expanded(), true);
+    if (!previous.manager.getReferences(id).contains(definition)) {
+      return null;
+    }
+    if (!ids.add(id)) {
+      throw new IllegalArgumentException("Duplicate MTConnect ID: " + id);
+    }
+    links.add(definition);
+    return variable;
+  }
+
+  void forEachVariable(Consumer<UaVariableNode> action) {
+    for (var id : ids) {
+      if (manager.get(id) instanceof UaVariableNode variable) {
+        action.accept(variable);
+      }
+    }
+  }
+
   UaVariableNode property(UaNode parent, QualifiedName name, NodeId dataType, Object value) {
     String path = parent.getNodeId().getIdentifier() + "/property/" + segment(name.getName());
     var property =
@@ -168,15 +207,24 @@ final class Nodes implements UaNodeContext {
     var staged = manager.getNodes();
     manager = live;
     staged.forEach(live::addNode);
-    for (var link : links) {
-      live.addReferences(link, getNamespaceTable());
-    }
-    if (previous != null) {
-      previous.retire(ids);
+    if (previous != null && links.equals(previous.links) && ids.equals(previous.ids)) {
+      // A value-only inventory refresh need not remove and reinsert every reference in Milo.
+      links = previous.links;
+      ids = previous.ids;
+      previous.release();
+    } else {
+      for (var link : links) {
+        live.addReferences(link, getNamespaceTable());
+      }
+      if (previous != null) {
+        previous.retire(ids);
+      }
     }
     // Replacements with static property values have no subsequent stream notification.
     for (var node : staged) {
-      if (node instanceof UaVariableNode variable && variable.getValue().statusCode().isGood()) {
+      // A formerly scalar extension can become an Object at the same NodeId.
+      if (!(node instanceof UaVariableNode variable)
+          || variable.getValue().statusCode().value() != StatusCodes.Bad_WaitingForInitialData) {
         space.changed(node.getNodeId());
       }
     }
@@ -196,5 +244,12 @@ final class Nodes implements UaNodeContext {
         space.changed(id);
       }
     }
+    release();
+  }
+
+  private void release() {
+    // Retained variables still use this group as their node context.
+    ids = Set.of();
+    links = List.of();
   }
 }

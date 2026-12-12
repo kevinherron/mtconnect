@@ -74,6 +74,18 @@ final class EngineeringUnits {
           unit(
               "WATT_SECOND", "J55", "W·s", "Measurement of electrical energy, equal to one Joule"));
 
+  // The asset extension adds units outside the companion's DataItem tables.
+  private static final Map<String, EUInformation> ASSET_UNITS =
+      Map.ofEntries(
+          unit("GRAM", "GRM", "g", "gram"),
+          unit("MINUTE", "MIN", "min", "minute"),
+          unit("CUBIC_MILLIMETER", "MMQ", "mm³", "cubic millimetre"));
+
+  static EUInformation forAsset(String unit) {
+    EUInformation extra = ASSET_UNITS.get(unit);
+    return extra != null ? extra : of(unit);
+  }
+
   static EUInformation of(String unit) {
     EUInformation known = UNITS.get(unit);
     if (known != null) {

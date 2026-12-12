@@ -19,6 +19,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
 
 /** Index the actual loaded model. In particular several classes share one enumeration. */
 final class CompanionModel {
+  final AssetModel assets;
   private final InstanceSpace instances;
   private final MtConnectNamespace namespace;
   // Dynamic types and namespace indexes have server lifetime. Bound the total
@@ -26,6 +27,7 @@ final class CompanionModel {
   private static final int MAX_VENDOR_NAMESPACES = 1024;
   private static final int MAX_EXTENSION_TYPES = 16384;
   private final Map<String, UShort> vendors = new HashMap<>();
+  private int assetNamespaces;
   private int extensions;
   private final Map<String, NodeId> ids = new HashMap<>();
   private final Map<NodeId, NodeId> parents = new HashMap<>();
@@ -34,6 +36,7 @@ final class CompanionModel {
   CompanionModel(InstanceSpace instances, MtConnectNamespace namespace) {
     this.instances = instances;
     this.namespace = namespace;
+    assets = new AssetModel(new Nodes(instances, this));
 
     var manager = namespace.getNodeManager();
     for (UaNode node : manager.getNodes()) {
@@ -94,6 +97,20 @@ final class CompanionModel {
           }
           return instances.getNodeContext().getNamespaceTable().add(key);
         });
+  }
+
+  // Arbitrary embedded documents must not exhaust the namespace budget for device models.
+  synchronized UShort assetIndex(String uri) {
+    var table = instances.getNodeContext().getNamespaceTable();
+    UShort existing = table.getIndex(uri);
+    if (existing != null) {
+      return existing;
+    }
+    if (assetNamespaces >= 256 || uri.length() > 512) {
+      return null;
+    }
+    assetNamespaces++;
+    return table.add(uri);
   }
 
   QualifiedName name(String text) {
