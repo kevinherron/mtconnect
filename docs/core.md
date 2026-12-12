@@ -2,7 +2,8 @@
 
 Use `mtconnect-core` to add agents to a Milo server you own. It manages the
 HTTP clients, starts polling when the server is ready and keeps agent settings
-across server replacements.
+across server replacements. The [standalone server](server.md) and
+[Ignition driver](ignition.md) both use this API.
 
 | Module | Responsibility |
 | --- | --- |
@@ -72,6 +73,7 @@ browse parent, node filters or event restrictions.
    the server can do this before starting Milo. Call `installConditionRefresh()`
    between `bind` and `start` only if this runtime owns **all** conditions on
    the server. The [standalone server](server.md#monitor-the-server) opts in.
+   Ignition keeps its own refresh handlers.
 2. Call `start()` once the server's event factory is ready. Registration is
    allowed before or after this point. A registration creates the client immediately,
    but readers wait for startup. Polling and asset refresh run independently per agent.

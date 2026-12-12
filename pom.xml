@@ -26,6 +26,7 @@
     <module>mtconnect-opc-ua</module>
     <module>mtconnect-core</module>
     <module>mtconnect-server</module>
+    <module>mtconnect-ignition</module>
   </modules>
 
   <properties>

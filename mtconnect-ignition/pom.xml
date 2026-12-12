@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.kevinherron.mtconnect</groupId>
+    <artifactId>mtconnect</artifactId>
+    <version>1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>mtconnect-ignition</artifactId>
+  <packaging>pom</packaging>
+  <name>MTConnect Driver</name>
+  <description>Expose MTConnect agents through Ignition's OPC UA server.</description>
+
+  <modules>
+    <module>gateway</module>
+    <module>build</module>
+  </modules>
+
+  <properties>
+    <!-- Ignition's version parser requires major.minor.revision. -->
+    <ignition-module.version>1.0.0-SNAPSHOT</ignition-module.version>
+    <ignition-sdk.version>8.3.11</ignition-sdk.version>
+    <opc-ua-gateway.version>10.3.11</opc-ua-gateway.version>
+  </properties>
+
+  <repositories>
+    <repository>
+      <id>ia-releases</id>
+      <url>https://nexus.inductiveautomation.com/repository/inductiveautomation-releases</url>
+      <snapshots>
+        <enabled>false</enabled>
+      </snapshots>
+    </repository>
+    <repository>
+      <id>ia-thirdparty</id>
+      <url>https://nexus.inductiveautomation.com/repository/inductiveautomation-thirdparty</url>
+      <snapshots>
+        <enabled>false</enabled>
+      </snapshots>
+    </repository>
+  </repositories>
+</project>

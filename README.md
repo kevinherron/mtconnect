@@ -1,8 +1,9 @@
 # MTConnect
 
 Use the Java 17 client to read machine data from an MTConnect agent over HTTP(S).
-Run the [standalone server](mtconnect-server/README.md) to make the data
-available to OPC UA clients.
+To make that data available to OPC UA clients, run the standalone server or
+install the Ignition driver. Both use Eclipse Milo to expose devices,
+observations, conditions and assets from one or more agents.
 
 Each agent supplies its device model and current readings. The server follows
 changes, reconnects after an outage and refreshes the asset inventory separately.
@@ -13,6 +14,7 @@ equipment commands, write-back or historical storage.
 | --- | --- |
 | Query an agent or follow a stream from Java | [Java client](docs/client.md) · No runtime dependencies |
 | Run an OPC UA server | [Choose a distribution](mtconnect-server/README.md#choose-a-distribution) · [Docker](docs/docker.md) · [Java 17 ZIP](docs/server.md) |
+| Connect an agent to Ignition 8.3.11 | [Driver installation and configuration](docs/ignition.md) |
 | Add agents to an existing Milo server | [Shared runtime](docs/core.md) or [direct binding](docs/binding.md) for caller-owned HTTP clients |
 | Check support for a device, data item or asset | [Compatibility and mapping coverage](docs/coverage.md) |
 
@@ -69,15 +71,24 @@ extension. This project is under development and makes no certification claim.
 
 From the repository root, review [.mise.toml](.mise.toml), then run
 `mise trust` and `mise install` once to install the pinned JDK and Maven.
+The [CI checks](.github/workflows/build.yml) also use Python 3.
+The full build resolves the Ignition SDK from Inductive Automation's Nexus.
+All three checks run without a Gateway, Docker or a public agent.
 
 ```sh
 mise exec -- mvn -B -ntp clean verify
+mise exec -- python3 .github/scripts/check_architecture.py
 mise exec -- java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline
 ```
+
+Maven checks formatting, runs unit and integration tests and verifies both
+distributions. The remaining commands check module dependencies and replay
+four saved XML responses.
 
 | Output | Path |
 | --- | --- |
 | Standalone server, libraries and [operator guide](docs/server.md) | `mtconnect-server/target/mtconnect-server-dist.zip` |
+| Unsigned Ignition development module | `mtconnect-ignition/build/target/MTConnect-Driver-unsigned.modl` |
 
 To install just the Java library and its parent POM in your local Maven
 repository, run `mise exec -- mvn -pl mtconnect-client -am clean install`.
@@ -87,9 +98,9 @@ to include the corresponding Milo integration.
 
 ## Contributing
 
-Format Java with `mise exec -- mvn spotless:apply`.
-See the [interoperability guide](interop/README.md) for local agent tests.
-The generated OPC UA model is checked in.
+Format Java with `mise exec -- mvn spotless:apply`. The
+[interoperability guide](interop/README.md) covers local simulators and
+checks against a running server. The generated OPC UA model is checked in.
 Only [regeneration and drift checks](docs/maintenance.md) need the private
 generator.
 

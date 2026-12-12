@@ -1,0 +1,92 @@
+package com.kevinherron.ignition.mtconnect;
+
+import com.inductiveautomation.ignition.common.BundleUtil;
+import com.inductiveautomation.ignition.common.licensing.LicenseState;
+import com.inductiveautomation.ignition.gateway.model.GatewayContext;
+import com.inductiveautomation.ignition.gateway.opcua.OpcUaModule;
+import com.inductiveautomation.ignition.gateway.opcua.server.IgnitionOpcUaServer;
+import com.inductiveautomation.ignition.gateway.opcua.server.api.AbstractDeviceModuleHook;
+import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceExtensionPoint;
+import com.kevinherron.mtconnect.core.MtConnectRuntime;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** The OPC UA module discovers device types before setup and owns the lifetime of its server. */
+public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
+  private static final Logger logger = LoggerFactory.getLogger(MtConnectModuleHook.class);
+  private static final String BUNDLE = "MtConnect";
+
+  private final MtConnectRuntime runtime = new MtConnectRuntime();
+  private final MtConnectDeviceExtensionPoint extension;
+  private final OpcUaModule.ServerRestartListener listener = this::serverRestarted;
+  private final OpcUaModule opcUa;
+  private boolean active;
+
+  public MtConnectModuleHook() {
+    this(OpcUaModule.INSTANCE);
+  }
+
+  MtConnectModuleHook(OpcUaModule opcUa) {
+    this.opcUa = opcUa;
+    extension =
+        new MtConnectDeviceExtensionPoint(
+            runtime, () -> opcUa.getAccessControlConfig().getDefaultDeviceRolePermissionMappings());
+  }
+
+  @Override
+  protected List<DeviceExtensionPoint<?>> getDeviceExtensionPoints() {
+    return List.of(extension);
+  }
+
+  @Override
+  public synchronized void setup(GatewayContext context) {
+    super.setup(context);
+    BundleUtil.get().addBundle(BUNDLE, MtConnectModuleHook.class, BUNDLE);
+    try {
+      opcUa.addServerRestartListener(listener);
+      runtime.bind(opcUa.getServer().getServer());
+      active = true;
+    } catch (RuntimeException | Error failure) {
+      shutdown();
+      throw failure;
+    }
+  }
+
+  @Override
+  public synchronized void startup(LicenseState activationState) {
+    super.startup(activationState);
+    runtime.bind(opcUa.getServer().getServer());
+    runtime.start();
+  }
+
+  private synchronized void serverRestarted(IgnitionOpcUaServer server) {
+    // Ignition may have taken a snapshot of its listeners just before shutdown.
+    if (active && server == opcUa.getServer()) {
+      try {
+        runtime.bind(server.getServer());
+        runtime.start();
+      } catch (RuntimeException failure) {
+        // Never interrupt notification of other drivers.
+        logger.error("Unable to restore the MTConnect namespaces", failure);
+      }
+    }
+  }
+
+  @Override
+  public synchronized void shutdown() {
+    active = false;
+    opcUa.removeServerRestartListener(listener);
+    try {
+      runtime.close();
+    } finally {
+      BundleUtil.get().removeBundle(BUNDLE);
+      super.shutdown();
+    }
+  }
+
+  @Override
+  public boolean isFreeModule() {
+    return true;
+  }
+}

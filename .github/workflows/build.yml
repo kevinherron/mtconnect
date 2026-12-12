@@ -13,7 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
-      - name: Verify Java 17 reactor, formatting and server distribution
+      - name: Verify Java 17 reactor, formatting and both distributions
         run: mvn -B -ntp clean verify
+      - name: Check production dependency boundaries
+        run: python3 .github/scripts/check_architecture.py
       - name: Replay interoperability fixtures
         run: java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline

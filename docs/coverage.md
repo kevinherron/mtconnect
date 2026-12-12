@@ -99,4 +99,6 @@ changes, partial inventory, agent failure, restart, removal and re-addition.
   observations are current. See [inventory refresh](binding.md#refresh-and-quality)
   and [field limits](binding.md#resource-limits).
 * **Events.** Controlled vocabulary variables follow the NodeSet's
-  `MultiStateDiscreteType`.
+  `MultiStateDiscreteType`. The [Ignition driver](ignition.md#browse-and-monitor)
+  leaves server-wide condition refresh to the host. Neither application provides
+  alarm acknowledgement or history.

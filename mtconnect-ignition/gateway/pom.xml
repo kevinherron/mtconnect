@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.kevinherron.mtconnect</groupId>
+    <artifactId>mtconnect-ignition</artifactId>
+    <version>1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>mtconnect-ignition-gateway</artifactId>
+
+  <properties>
+    <mtconnect.root>../..</mtconnect.root>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.inductiveautomation.ignitionsdk</groupId>
+      <artifactId>ignition-common</artifactId>
+      <version>${ignition-sdk.version}</version>
+      <type>pom</type>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.inductiveautomation.ignitionsdk</groupId>
+      <artifactId>gateway-api</artifactId>
+      <version>${ignition-sdk.version}</version>
+      <type>pom</type>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.inductiveautomation.ignitionsdk</groupId>
+      <artifactId>driver-api</artifactId>
+      <version>${ignition-sdk.version}</version>
+      <type>pom</type>
+      <scope>provided</scope>
+    </dependency>
+    <!-- The public driver API does not expose the Milo server or its restart listener. -->
+    <dependency>
+      <groupId>com.inductiveautomation.opcua</groupId>
+      <artifactId>opc-ua-gateway</artifactId>
+      <version>${opc-ua-gateway.version}</version>
+      <scope>provided</scope>
+      <exclusions>
+        <!-- The Gateway's web resources are not published to Nexus. -->
+        <exclusion>
+          <groupId>com.inductiveautomation.opcua</groupId>
+          <artifactId>web-ui</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>mtconnect-core</artifactId>
+      <version>${project.version}</version>
+      <!-- Use the OPC UA module's Milo, XML encoding and JAXB classes. -->
+      <exclusions>
+        <exclusion>
+          <groupId>org.eclipse.milo</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>org.glassfish.jaxb</groupId>
+          <artifactId>jaxb-runtime</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>jakarta.xml.bind</groupId>
+          <artifactId>jakarta.xml.bind-api</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.mockito</groupId>
+      <artifactId>mockito-core</artifactId>
+      <version>5.20.0</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>
