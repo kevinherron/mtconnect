@@ -147,6 +147,58 @@ class NodesTest {
   }
 
   @Test
+  void retainObjectMatchesIdentityTypeBrowseNameAndNotifierAcrossGenerations() {
+    var live = space.getNodeManager();
+
+    var first = new Nodes(space, model);
+    var obj1 = first.object("ret/obj", first.local("Obj"), NodeIds.FolderType, false);
+    var notifier1 = first.object("ret/not", first.local("Not"), NodeIds.BaseObjectType, true);
+    var var1 =
+        first.variable(
+            "ret/var", first.local("Var"), NodeIds.BaseDataVariableType, NodeIds.String, false);
+    first.install(null);
+
+    var second = new Nodes(space, model);
+    // Mismatched BrowseName, TypeDefinition, EventNotifier, or NodeClass must return null.
+    assertNull(
+        second.retainObject(first, "ret/obj", second.local("Other"), NodeIds.FolderType, false));
+    assertNull(
+        second.retainObject(first, "ret/obj", second.local("Obj"), NodeIds.BaseObjectType, false));
+    assertNull(
+        second.retainObject(first, "ret/obj", second.local("Obj"), NodeIds.FolderType, true));
+    assertNull(
+        second.retainObject(
+            first, "ret/var", second.local("Var"), NodeIds.BaseDataVariableType, false));
+
+    var obj2 =
+        second.retainObject(first, "ret/obj", second.local("Obj"), NodeIds.FolderType, false);
+    var notifier2 =
+        second.retainObject(first, "ret/not", second.local("Not"), NodeIds.BaseObjectType, true);
+    assertSame(obj1, obj2);
+    assertSame(notifier1, notifier2);
+    second.install(first);
+
+    assertTrue(live.containsNode(obj2.getNodeId()));
+    assertTrue(live.containsNode(notifier2.getNodeId()));
+    assertFalse(live.containsNode(var1.getNodeId()));
+    assertEquals(
+        1, countReference(obj2.getNodeId(), NodeIds.HasTypeDefinition, NodeIds.FolderType, true));
+    assertTrue(noInverseTypeDefinitions(NodeIds.FolderType));
+
+    // Third generation still retains the same object instance.
+    var third = new Nodes(space, model);
+    var obj3 = third.retainObject(second, "ret/obj", third.local("Obj"), NodeIds.FolderType, false);
+    assertSame(obj1, obj3);
+    third.install(second);
+
+    third.remove();
+    assertFalse(live.containsNode(obj3.getNodeId()));
+    assertNull(
+        new Nodes(space, model)
+            .retainObject(third, "ret/obj", third.local("Obj"), NodeIds.FolderType, false));
+  }
+
+  @Test
   void namesPascalHandlesColonsUnderscoresPhAndUnicode() {
     assertEquals("", Names.pascal(null));
     assertEquals("", Names.pascal(""));

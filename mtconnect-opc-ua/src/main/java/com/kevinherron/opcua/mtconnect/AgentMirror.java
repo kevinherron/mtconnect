@@ -7,6 +7,7 @@ import com.kevinherron.mtconnect.Devices;
 import com.kevinherron.mtconnect.MtConnectClient;
 import com.kevinherron.mtconnect.Streams;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,10 +31,10 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   private DeviceGraph graph;
   private final AssetInventory assets;
   private Devices probe;
-  private boolean closed;
+  private volatile boolean closed;
   private boolean disconnectedNotified;
   private volatile ConnectionState state = ConnectionState.CONNECTING;
-  private long generation;
+  private volatile long generation;
 
   AgentMirror(
       InstanceSpace space,
@@ -183,11 +184,13 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   private void loadAssets() {
     long expected;
     int count;
+    BigInteger instanceId;
     synchronized (this) {
       if (closed || state != ConnectionState.CONNECTED) {
         return;
       }
       expected = generation;
+      instanceId = probe.header().instanceId();
       Long size = probe.header().assetBufferSize();
       if (size != null && size == 0) {
         return;
@@ -197,12 +200,16 @@ final class AgentMirror implements AgentListener, AutoCloseable {
 
     try {
       var response = client.assets(count);
+      if (closed || generation != expected) {
+        return;
+      }
+      if (!response.header().instanceId().equals(instanceId)) {
+        throw new IOException("Asset inventory belongs to a different agent instance");
+      }
+      var prepared = assets.prepare(response, count);
       synchronized (this) {
         if (!closed && generation == expected) {
-          if (!response.header().instanceId().equals(probe.header().instanceId())) {
-            throw new IOException("Asset inventory belongs to a different agent instance");
-          }
-          assets.update(response, count);
+          assets.commit(prepared);
           status.inventoryUpdated(assets.size());
           graph.resolveAssetTypes(assets);
         }

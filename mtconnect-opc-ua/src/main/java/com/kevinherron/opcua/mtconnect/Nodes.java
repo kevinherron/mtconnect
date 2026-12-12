@@ -57,9 +57,9 @@ final class Nodes implements UaNodeContext {
   final InstanceSpace space;
   final CompanionModel model;
   final AgentOptions options;
-  private Set<NodeId> ids = new HashSet<>();
-  private List<Reference> links = new ArrayList<>();
-  private Map<NodeId, NodeId> typeDefinitions = new HashMap<>();
+  private volatile Set<NodeId> ids = new HashSet<>();
+  private volatile List<Reference> links = new ArrayList<>();
+  private volatile Map<NodeId, NodeId> typeDefinitions = new HashMap<>();
   private List<UaNode> staged = new ArrayList<>();
   private volatile UaNodeManager manager;
 
@@ -195,6 +195,35 @@ final class Nodes implements UaNodeContext {
     return node;
   }
 
+  /** Retain the live object node and its host filters when identity, type, and attributes match. */
+  UaObjectNode retainObject(
+      Nodes previous, String path, QualifiedName name, NodeId type, boolean notifier) {
+    if (previous == null) {
+      return null;
+    }
+    Set<NodeId> prevIds = previous.ids;
+    Map<NodeId, NodeId> prevTypes = previous.typeDefinitions;
+    UaNodeManager prevManager = previous.manager;
+    if (prevManager == null) {
+      return null;
+    }
+    NodeId id = id(path);
+    UByte expectedNotifier = notifier ? EVENT_NOTIFIER_SUBSCRIBE : EVENT_NOTIFIER_NONE;
+    if (!prevIds.contains(id)
+        || !type.equals(prevTypes.get(id))
+        || !(prevManager.get(id) instanceof UaObjectNode object)
+        || !object.getBrowseName().equals(name)
+        || !object.getEventNotifier().equals(expectedNotifier)) {
+      return null;
+    }
+    if (!ids.add(id)) {
+      throw new IllegalArgumentException("Duplicate MTConnect ID: " + id);
+    }
+    typeDefinitions.put(id, type);
+    links.add(new Reference(id, NodeIds.HasTypeDefinition, expandType(type), true));
+    return object;
+  }
+
   /**
    * Retain the live node and its host filters. Its value must only change after staging succeeds.
    */
@@ -205,11 +234,19 @@ final class Nodes implements UaNodeContext {
       NodeId type,
       NodeId dataType,
       boolean array) {
+    if (previous == null) {
+      return null;
+    }
+    Set<NodeId> prevIds = previous.ids;
+    Map<NodeId, NodeId> prevTypes = previous.typeDefinitions;
+    UaNodeManager prevManager = previous.manager;
+    if (prevManager == null) {
+      return null;
+    }
     NodeId id = id(path);
-    if (previous == null
-        || !previous.ids.contains(id)
-        || !type.equals(previous.typeDefinitions.get(id))
-        || !(previous.getNodeManager().get(id) instanceof UaVariableNode variable)
+    if (!prevIds.contains(id)
+        || !type.equals(prevTypes.get(id))
+        || !(prevManager.get(id) instanceof UaVariableNode variable)
         || !variable.getBrowseName().equals(name)
         || !variable.getDataType().equals(dataType)
         || variable.getValueRank() != (array ? 1 : -1)) {
@@ -223,9 +260,26 @@ final class Nodes implements UaNodeContext {
     return variable;
   }
 
+  boolean contains(NodeId id) {
+    return ids.contains(id);
+  }
+
+  UaNode existing(NodeId id) {
+    Set<NodeId> currentIds = ids;
+    UaNodeManager currentManager = manager;
+    if (currentManager == null || !currentIds.contains(id)) {
+      return null;
+    }
+    return currentManager.get(id);
+  }
+
   void forEachVariable(Consumer<UaVariableNode> action) {
-    UaNodeManager current = getNodeManager();
-    for (var id : ids) {
+    UaNodeManager current = manager;
+    if (current == null) {
+      return;
+    }
+    Set<NodeId> currentIds = ids;
+    for (var id : currentIds) {
       if (current.get(id) instanceof UaVariableNode variable) {
         action.accept(variable);
       }
@@ -311,26 +365,34 @@ final class Nodes implements UaNodeContext {
         live.addNode(node);
       }
     }
+    List<Reference> currentLinks = links;
+    Set<NodeId> currentIds = ids;
     if (previous == null) {
-      for (int i = 0; i < links.size(); i++) {
-        addLink(live, links.get(i));
+      for (int i = 0; i < currentLinks.size(); i++) {
+        addLink(live, currentLinks.get(i));
       }
-    } else if (links.equals(previous.links) && ids.equals(previous.ids)) {
-      // A value-only inventory refresh need not remove and reinsert every reference in Milo.
-      links = previous.links;
-      ids = previous.ids;
-      typeDefinitions = previous.typeDefinitions;
-      previous.release();
     } else {
-      var prevLinks = new HashSet<>(previous.links);
-      var nextLinks = new HashSet<Reference>(links.size());
-      for (int i = 0; i < links.size(); i++) {
-        Reference link = links.get(i);
-        if (nextLinks.add(link) && !prevLinks.contains(link)) {
-          addLink(live, link);
+      List<Reference> prevLinksList = previous.links;
+      Set<NodeId> prevIds = previous.ids;
+      Map<NodeId, NodeId> prevTypes = previous.typeDefinitions;
+      if (currentLinks.equals(prevLinksList) && currentIds.equals(prevIds)) {
+        // A value-only inventory refresh need not remove and reinsert every reference in Milo.
+        // Publish final references before releasing previous so concurrent readers see snapshots.
+        links = prevLinksList;
+        ids = prevIds;
+        typeDefinitions = prevTypes;
+        previous.release();
+      } else {
+        var prevLinks = new HashSet<>(prevLinksList);
+        var nextLinks = new HashSet<Reference>(currentLinks.size());
+        for (int i = 0; i < currentLinks.size(); i++) {
+          Reference link = currentLinks.get(i);
+          if (nextLinks.add(link) && !prevLinks.contains(link)) {
+            addLink(live, link);
+          }
         }
+        previous.retire(currentIds, nextLinks);
       }
-      previous.retire(ids, nextLinks);
     }
     if (space.hasSubscribedItems()) {
       // Replacements with static property values have no subsequent stream notification.
@@ -350,19 +412,23 @@ final class Nodes implements UaNodeContext {
   }
 
   private void retire(Set<NodeId> retainedNodes, Set<Reference> retainedLinks) {
-    UaNodeManager current = getNodeManager();
-    for (int i = 0; i < links.size(); i++) {
-      Reference link = links.get(i);
-      if (!retainedLinks.contains(link)) {
-        removeLink(current, link);
+    UaNodeManager current = manager;
+    List<Reference> currentLinks = links;
+    Set<NodeId> currentIds = ids;
+    if (current != null) {
+      for (int i = 0; i < currentLinks.size(); i++) {
+        Reference link = currentLinks.get(i);
+        if (!retainedLinks.contains(link)) {
+          removeLink(current, link);
+        }
       }
-    }
-    boolean notify = space.hasSubscribedItems();
-    for (NodeId id : ids) {
-      if (!retainedNodes.contains(id)) {
-        current.removeNode(id);
-        if (notify) {
-          space.changed(id);
+      boolean notify = space.hasSubscribedItems();
+      for (NodeId id : currentIds) {
+        if (!retainedNodes.contains(id)) {
+          current.removeNode(id);
+          if (notify) {
+            space.changed(id);
+          }
         }
       }
     }
@@ -370,7 +436,7 @@ final class Nodes implements UaNodeContext {
   }
 
   private void release() {
-    // Retained variables still use this group as their node context.
+    // Retained nodes still use this group as their node context.
     ids = Set.of();
     links = List.of();
     typeDefinitions = Map.of();

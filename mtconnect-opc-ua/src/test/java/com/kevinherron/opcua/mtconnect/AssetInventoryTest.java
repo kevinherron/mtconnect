@@ -4,8 +4,10 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ulong;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.kevinherron.mtconnect.Asset;
 import com.kevinherron.mtconnect.Assets;
 import com.kevinherron.mtconnect.MtConnectXml;
+import com.kevinherron.mtconnect.XmlElement;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,11 +16,14 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
@@ -588,5 +593,175 @@ class AssetInventoryTest {
     assertTrue(value("x/property/Xml").toString().contains("<Leaf>kept</Leaf>"));
     assertEquals(2, inventory.size());
     type("catalog", "CuttingToolArchetype");
+  }
+
+  @Test
+  void retainsObjectNodesAcrossUpdatesAndReplacesOnTypeBrowseNameOrNodeClassChange()
+      throws Exception {
+    String original = TOOL.formatted(FIRST, SECOND);
+    inventory.update(assets(original));
+
+    var root = assertInstanceOf(UaObjectNode.class, node("01"));
+    var lifeCycle = assertInstanceOf(UaObjectNode.class, node("01/LifeCycle"));
+    var measurements = assertInstanceOf(UaObjectNode.class, node(LIFE + "Measurements"));
+    var cuttingItems = assertInstanceOf(UaObjectNode.class, node(LIFE + "CuttingItems"));
+    var cuttingItem =
+        assertInstanceOf(UaObjectNode.class, node(LIFE + "CuttingItems/CuttingItem/01"));
+    var toolId = variable("01/property/ToolId");
+    var minutes = variable(LIFE + "ToolLife/MINUTES");
+
+    var toolIdWrites = new AtomicInteger();
+    toolId.addAttributeObserver(
+        (n, attr, v) -> {
+          if (attr == AttributeId.Value) {
+            toolIdWrites.incrementAndGet();
+          }
+        });
+    var minutesWrites = new AtomicInteger();
+    minutes.addAttributeObserver(
+        (n, attr, v) -> {
+          if (attr == AttributeId.Value) {
+            minutesWrites.incrementAndGet();
+          }
+        });
+
+    // Same timestamp with a changed counter retains every object and skips identical writes.
+    inventory.update(assets(original.replace("86</", "72</")));
+    assertSame(root, node("01"));
+    assertSame(lifeCycle, node("01/LifeCycle"));
+    assertSame(measurements, node(LIFE + "Measurements"));
+    assertSame(cuttingItems, node(LIFE + "CuttingItems"));
+    assertSame(cuttingItem, node(LIFE + "CuttingItems/CuttingItem/01"));
+    assertSame(minutes, variable(LIFE + "ToolLife/MINUTES"));
+    assertEquals(72d, value(LIFE + "ToolLife/MINUTES"));
+    assertEquals(1, minutesWrites.get());
+    assertEquals(0, toolIdWrites.get());
+
+    // A new asset timestamp updates sourceTime even on unchanged fields while still retaining
+    // objects.
+    String laterTime = "2026-01-02T03:05:00Z";
+    String laterXml =
+        """
+        <MTConnectAssets xmlns="urn:mtconnect.org:MTConnectAssets:2.7"
+            xmlns:a="urn:a" xmlns:b="urn:b" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <Header instanceId="1"/><Assets>%s</Assets>
+        </MTConnectAssets>
+        """
+            .formatted(
+                original
+                    .replace("86</", "72</")
+                    .replace(" at", " timestamp=\"" + laterTime + "\""));
+    inventory.update(
+        (Assets)
+            MtConnectXml.parse(
+                new ByteArrayInputStream(laterXml.getBytes(StandardCharsets.UTF_8))));
+    assertSame(root, node("01"));
+    assertSame(lifeCycle, node("01/LifeCycle"));
+    assertSame(cuttingItem, node(LIFE + "CuttingItems/CuttingItem/01"));
+    assertEquals(1, toolIdWrites.get());
+    assertEquals(new DateTime(Instant.parse(laterTime)), toolId.getValue().sourceTime());
+
+    // Replacing CuttingTool with File changes TypeDefinition and BrowseName and replaces the
+    // object.
+    inventory.update(assets("<File assetId=\"01\" at size=\"5\"/>"));
+    var fileRoot = assertInstanceOf(UaObjectNode.class, node("01"));
+    assertNotSame(root, fileRoot);
+    type("01", "File");
+
+    // Changing only BrowseName with the same TypeDefinition (MTAssetType) still replaces the
+    // object.
+    inventory.update(assets("<a:Alpha assetId=\"z\" at/>"));
+    var alphaRoot = assertInstanceOf(UaObjectNode.class, node("z"));
+    inventory.update(assets("<a:Beta assetId=\"z\" at/>"));
+    var betaRoot = assertInstanceOf(UaObjectNode.class, node("z"));
+    assertNotSame(alphaRoot, betaRoot);
+    assertEquals("Beta[z]", betaRoot.getBrowseName().getName());
+
+    // NodeClass transitions Variable -> Object (retained across nested updates) -> Variable.
+    String future = "<Future assetId=\"x\" at><Reading>%s</Reading></Future>";
+    String readingPath = "x/element/~native/Reading";
+    inventory.update(assets(future.formatted("5")));
+    var scalarNode = assertInstanceOf(UaVariableNode.class, node(readingPath));
+
+    inventory.update(assets(future.formatted("<Nested>42</Nested>")));
+    var objectNode = assertInstanceOf(UaObjectNode.class, node(readingPath));
+    assertNotSame(scalarNode, objectNode);
+
+    inventory.update(assets(future.formatted("<Nested>43</Nested>")));
+    assertSame(objectNode, node(readingPath));
+    assertEquals("43", value(readingPath + "/element/~native/Nested"));
+
+    inventory.update(assets(future.formatted("9")));
+    var scalarAgain = assertInstanceOf(UaVariableNode.class, node(readingPath));
+    assertNotSame(objectNode, scalarAgain);
+    assertEquals("9", value(readingPath));
+  }
+
+  @Test
+  void detectsSubtleSameTimestampStructuralChangesWithoutRetainingXmlDom() throws Exception {
+    // Verify Entry and AssetInventory do not retain Asset or XmlElement DOM trees.
+    for (var field : AssetInventory.class.getDeclaredFields()) {
+      assertNotEquals(Asset.class, field.getType());
+      assertNotEquals(XmlElement.class, field.getType());
+    }
+    for (var nested : AssetInventory.class.getDeclaredClasses()) {
+      for (var field : nested.getDeclaredFields()) {
+        if ("Entry".equals(nested.getSimpleName())) {
+          assertNotEquals(Asset.class, field.getType());
+          assertNotEquals(XmlElement.class, field.getType());
+        }
+      }
+    }
+
+    String base =
+        "<a:Box assetId=\"d1\" at a:k=\"1\" b:k=\"2\">before<a:First>1</a:First><a:Second>2</a:Second>after</a:Box>";
+    inventory.update(assets(base));
+    var root = assertInstanceOf(UaObjectNode.class, node("d1"));
+
+    // Identical content (including reordered attributes) is a pure no-op.
+    assertSame(AssetInventory.Prepared.NO_OP, inventory.prepare(assets(base), Integer.MAX_VALUE));
+    String reorderedAttrs =
+        "<a:Box assetId=\"d1\" at b:k=\"2\" a:k=\"1\">before<a:First>1</a:First><a:Second>2</a:Second>after</a:Box>";
+    assertSame(
+        AssetInventory.Prepared.NO_OP,
+        inventory.prepare(assets(reorderedAttrs), Integer.MAX_VALUE));
+
+    // Same timestamp, changed attribute value.
+    inventory.update(assets(base.replace("a:k=\"1\"", "a:k=\"9\"")));
+    assertSame(root, node("d1"));
+    assertEquals("9", value("d1/attribute/urn%3Aa/k"));
+
+    // Same timestamp, changed text segment boundary.
+    inventory.update(
+        assets(
+            "<a:Box assetId=\"d1\" at a:k=\"9\" b:k=\"2\">before<a:First>1</a:First>mid<a:Second>2</a:Second>after</a:Box>"));
+    assertEquals("beforemidafter", value("d1/#text"));
+
+    // Same timestamp, swapped child order.
+    String swapped =
+        "<a:Box assetId=\"d1\" at a:k=\"9\" b:k=\"2\">before<a:Second>2</a:Second>mid<a:First>1</a:First>after</a:Box>";
+    var swappedPrepared = inventory.prepare(assets(swapped), Integer.MAX_VALUE);
+    assertNotSame(AssetInventory.Prepared.NO_OP, swappedPrepared);
+    inventory.commit(swappedPrepared);
+    String xmlAfterSwap = value("d1/property/Xml").toString();
+    assertTrue(xmlAfterSwap.indexOf("Second") < xmlAfterSwap.indexOf("First"));
+
+    // Same timestamp, changed vendor namespace URI.
+    String changedNamespaceXml =
+        """
+        <MTConnectAssets xmlns="urn:mtconnect.org:MTConnectAssets:2.7"
+            xmlns:a="urn:a-v2" xmlns:b="urn:b">
+          <Header instanceId="1"/><Assets>
+            <a:Box assetId="d1" timestamp="%s" a:k="9" b:k="2">before<a:Second>2</a:Second>mid<a:First>1</a:First>after</a:Box>
+          </Assets>
+        </MTConnectAssets>
+        """
+            .formatted(TIME);
+    inventory.update(
+        (Assets)
+            MtConnectXml.parse(
+                new ByteArrayInputStream(changedNamespaceXml.getBytes(StandardCharsets.UTF_8))));
+    assertEquals("9", value("d1/attribute/urn%3Aa-v2/k"));
+    absent("d1/attribute/urn%3Aa/k");
   }
 }

@@ -28,11 +28,17 @@ final class AssetGraph {
   private static final int MAX_NODES = 4096;
   private static final int MAX_TEXT = 65536;
   private static final int MAX_PATH = 3950; // Leave space for metadata NodeIds.
+  private static final String[] GENERIC_KEYS = {
+    "id", "itemId", "key", "name", "identifier", "assetId"
+  };
+
   private final Nodes nodes;
   private final Nodes previous;
   private final AssetModel model;
   private final String namespace;
   private final DateTime timestamp;
+  private final DateTime serverTime;
+  private final boolean sameTimestamp;
   private final List<Runnable> changes;
   private final int limit;
   private int count;
@@ -43,6 +49,8 @@ final class AssetGraph {
       Nodes previous,
       String namespace,
       Asset asset,
+      DateTime serverTime,
+      boolean sameTimestamp,
       List<Runnable> changes,
       int available) {
     this.nodes = nodes;
@@ -50,6 +58,8 @@ final class AssetGraph {
     this.model = nodes.model.assets;
     this.namespace = namespace;
     this.timestamp = new DateTime(asset.timestamp());
+    this.serverTime = serverTime;
+    this.sameTimestamp = sameTimestamp;
     this.changes = changes;
     limit = Math.min(MAX_NODES, available);
   }
@@ -58,11 +68,15 @@ final class AssetGraph {
     return count;
   }
 
-  UaVariableNode build(Asset asset, String path, NodeId folder) {
+  void build(Asset asset, String path, NodeId folder) {
     XmlElement root = asset.element();
     Type type = standard(root) ? model.asset(asset.type()) : model.base;
     String label = asset.type() + "[" + asset.id() + "]";
-    var object = nodes.object(path, name(root.name(), label), type.id, false);
+    QualifiedName browse = name(root.name(), label);
+    var object = nodes.retainObject(previous, path, browse, type.id, false);
+    if (object == null) {
+      object = nodes.object(path, browse, type.id, false);
+    }
     nodes.link(folder, NodeIds.Organizes, object.getNodeId());
     property(path, "AssetId", TEXT, asset.id());
     property(path, "AssetType", TEXT, asset.type());
@@ -75,12 +89,11 @@ final class AssetGraph {
     if (truncated) {
       property(path, "StructureTruncated", FLAG, true);
     }
-    var xml = property(path, "Xml", TEXT, root.toXml());
+    property(path, "Xml", TEXT, root.toXml());
     // Consumers use Hash to detect that a modification has finished.
     if (asset.hash() != null) {
       property(path, "Hash", TEXT, asset.hash());
     }
-    return xml;
   }
 
   private boolean standard(XmlElement element) {
@@ -128,16 +141,15 @@ final class AssetGraph {
       AssetValue kind,
       Object raw,
       boolean semanticsChanged) {
-    DataValue value = kind.decode(raw, timestamp);
+    DataValue value = kind.decode(raw, timestamp, serverTime);
     if (semanticsChanged) {
       value = value.withStatus(new StatusCode(value.statusCode().value() | (1L << 14)));
     }
     var current =
         nodes.retainVariable(previous, path, name, definition, kind.dataType, kind.array());
     if (current == null) {
-      current = nodes.variable(path, name, definition, kind.dataType, kind.array());
-      current.setValue(value);
-    } else {
+      current = nodes.variable(path, name, definition, kind.dataType, kind.array(), value);
+    } else if (!sameTimestamp || !sameValue(current.getValue(), value)) {
       var retained = current;
       var update = value;
       changes.add(() -> retained.setValue(update));
@@ -147,6 +159,13 @@ final class AssetGraph {
         definition.equals(NodeIds.PropertyType) ? NodeIds.HasProperty : NodeIds.HasComponent,
         current.getNodeId());
     return current;
+  }
+
+  private static boolean sameValue(DataValue existing, DataValue next) {
+    return existing != null
+        && Objects.equals(existing.sourceTime(), next.sourceTime())
+        && Objects.equals(existing.statusCode(), next.statusCode())
+        && Objects.equals(existing.value(), next.value());
   }
 
   private UaVariableNode property(String path, String label, AssetValue value, Object raw) {
@@ -230,12 +249,17 @@ final class AssetGraph {
         }
       }
     }
+    List<XmlElement> children = element.children();
     if (depth >= MAX_DEPTH) {
-      truncated |= !element.children().isEmpty();
+      truncated |= !children.isEmpty();
       return;
     }
-    Map<String, Integer> occurrences = new HashMap<>();
-    for (XmlElement child : element.children()) {
+    if (children.isEmpty()) {
+      return;
+    }
+    Map<String, Integer> occurrences = children.size() > 1 ? new HashMap<>() : null;
+    for (int i = 0, size = children.size(); i < size; i++) {
+      XmlElement child = children.get(i);
       boolean nativeChild = standard(child);
       String local = child.localName();
       if (!object
@@ -260,10 +284,12 @@ final class AssetGraph {
         part += "/" + segment(key);
         label += "[" + key + "]";
       }
-      int ordinal = occurrences.merge(part, 1, Integer::sum);
-      if (ordinal > 1) {
-        part += "/#" + ordinal;
-        label += "[#" + ordinal + "]";
+      if (occurrences != null) {
+        int ordinal = occurrences.merge(part, 1, Integer::sum);
+        if (ordinal > 1) {
+          part += "/#" + ordinal;
+          label += "[#" + ordinal + "]";
+        }
       }
       if (path.length() + part.length() > MAX_PATH) {
         truncated = true;
@@ -278,12 +304,11 @@ final class AssetGraph {
         continue;
       }
       if (composite) {
-        var node =
-            nodes.object(
-                childPath,
-                browse,
-                childType == null ? NodeIds.BaseObjectType : childType.id,
-                false);
+        NodeId objectType = childType == null ? NodeIds.BaseObjectType : childType.id;
+        var node = nodes.retainObject(previous, childPath, browse, objectType, false);
+        if (node == null) {
+          node = nodes.object(childPath, browse, objectType, false);
+        }
         nodes.link(nodes.id(path), NodeIds.HasComponent, node.getNodeId());
       } else {
         scalar(path, childPath, browse, child, field);
@@ -315,8 +340,8 @@ final class AssetGraph {
         return key;
       }
     }
-    for (String attr : List.of("id", "itemId", "key", "name", "identifier", "assetId")) {
-      String key = element.attribute(attr);
+    for (int i = 0; i < GENERIC_KEYS.length; i++) {
+      String key = element.attribute(GENERIC_KEYS[i]);
       if (key != null && !key.isBlank()) {
         return key;
       }
@@ -354,11 +379,11 @@ final class AssetGraph {
       changed =
           analogProperty(
               path,
-              "EngineeringUnits",
+              Nodes.ENGINEERING_UNITS,
               UNITS,
               unit == null ? null : EngineeringUnits.forAsset(unit));
       if (field.type() == model.measurement) {
-        changed |= analogProperty(path, "EURange", RANGE, range(element));
+        changed |= analogProperty(path, Nodes.EU_RANGE, RANGE, range(element));
       }
     }
     variable(parent, path, name, definition, value, raw, changed);
@@ -380,21 +405,24 @@ final class AssetGraph {
     return statuses.toArray(String[]::new);
   }
 
-  private boolean analogProperty(String path, String label, AssetValue kind, Object value) {
-    String id = path + "/property/" + label;
+  private boolean analogProperty(
+      String path, QualifiedName propertyName, AssetValue kind, Object value) {
+    String id = path + "/property/" + propertyName.getName();
     if (value != null && allocate()) {
-      variable(path, id, new QualifiedName(0, label), NodeIds.PropertyType, kind, value, false);
+      variable(path, id, propertyName, NodeIds.PropertyType, kind, value, false);
     }
-    if (previous == null || !previous.getNodeManager().containsNode(nodes.id(path))) {
+    if (previous == null || !previous.contains(nodes.id(path))) {
       return false;
     }
-    var before = previous.getNodeManager().get(nodes.id(id));
-    if (before instanceof UaVariableNode variable && !variable.getValue().statusCode().isGood()) {
-      return false;
+    var before = previous.existing(nodes.id(id));
+    if (before instanceof UaVariableNode variable) {
+      DataValue current = variable.getValue();
+      if (!current.statusCode().isGood()) {
+        return false;
+      }
+      return !Objects.equals(current.value().value(), value);
     }
-    Object old =
-        before instanceof UaVariableNode property ? property.getValue().value().value() : null;
-    return !Objects.equals(old, value);
+    return value != null;
   }
 
   private static Range range(XmlElement element) {
