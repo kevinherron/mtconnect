@@ -89,6 +89,13 @@ public final class MtConnectRuntime implements AutoCloseable {
     }
   }
 
+  /** Recheck zero-interval values after a host-side change that does not update the nodes. */
+  public synchronized void resampleZeroIntervalItems() {
+    if (running && !closed) {
+      binding.resampleZeroIntervalItems();
+    }
+  }
+
   /** Register an agent without HTTP credentials or host-specific node and event filters. */
   public Agent register(AgentConfiguration config) {
     return register(config, Optional.empty(), AgentOptions.DEFAULT);

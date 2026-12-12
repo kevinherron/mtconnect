@@ -117,7 +117,10 @@ configured browse path. Both paths resolve to the same nodes.
 The driver uses the device's configured OPC UA role mappings. If the device has
 no mappings, the driver consults the current Gateway defaults whenever it checks
 permissions for reads, sampling or events. Changes to the defaults apply to
-existing nodes and monitored items. Values are read-only.
+existing nodes and monitored items. Periodic items pick up changes at their next
+sample. Even when a value is stationary, the module checks once a second for
+a new access-control configuration and resamples zero-interval items on change.
+Reads and event delivery consult the live mappings directly. Values are read-only.
 
 Subscribe directly to a device or component for events subject to that device's
 read permissions. The server notifier broadcasts to all sessions, so the driver

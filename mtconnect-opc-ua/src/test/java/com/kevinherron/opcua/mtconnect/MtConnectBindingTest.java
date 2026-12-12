@@ -136,6 +136,31 @@ class MtConnectBindingTest {
   }
 
   @Test
+  void resamplesOnlyLiveZeroIntervalItemsWhenHostAccessChanges() throws Exception {
+    var server = runningServer();
+    try (var binding = new MtConnectBinding(server)) {
+      binding.startup();
+      var ns = server.getNamespaceTable().getIndex(MtConnectBinding.NAMESPACE_URI);
+      var id = new NodeId(ns, "agent/offline/property/Connected");
+      var samples = new LinkedBlockingQueue<DataValue>();
+      var changes = item(server, id, 0, samples);
+      var periodic = item(server, id, 1000, samples);
+      var manager = server.getAddressSpaceManager();
+      manager.onDataItemsCreated(List.of(changes, periodic));
+      samples.clear();
+      binding.resampleZeroIntervalItems();
+      assertEquals(StatusCodes.Bad_NodeIdUnknown, samples.remove().statusCode().value());
+      assertTrue(samples.isEmpty());
+      manager.onDataItemsDeleted(List.of(changes));
+      binding.resampleZeroIntervalItems();
+      assertTrue(samples.isEmpty());
+      manager.onDataItemsDeleted(List.of(periodic));
+    } finally {
+      server.shutdown().get();
+    }
+  }
+
+  @Test
   void restoresSurvivingItemsAfterTheOldServerHasStopped() throws Exception {
     var original = runningServer();
     var samples = new LinkedBlockingQueue<DataValue>();

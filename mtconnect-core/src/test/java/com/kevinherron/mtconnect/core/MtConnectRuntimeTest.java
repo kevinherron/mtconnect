@@ -74,6 +74,19 @@ class MtConnectRuntimeTest {
   }
 
   @Test
+  void hostRefreshMayRaceBindingAndShutdown() throws Exception {
+    runtime.resampleZeroIntervalItems();
+    runtime.bind(server);
+    runtime.resampleZeroIntervalItems();
+    server.startup().get();
+    runtime.start();
+    runtime.resampleZeroIntervalItems();
+    runtime.close();
+    runtime.resampleZeroIntervalItems();
+    assertTrue(server.getAddressSpaceManager().getManagedNode(NodeIds.Server).isPresent());
+  }
+
+  @Test
   void registrationsSurviveServerReplacementAndRepeatedNotifications() throws Exception {
     try (var upstream = new Simulator(18)) {
       var agent = runtime.register(upstream.config("Mill A"));
