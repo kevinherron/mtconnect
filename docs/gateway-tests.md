@@ -184,7 +184,7 @@ verify unique nodes and device health, count workers and check the Gateway
 deadlock report. A passing soak establishes repeated recovery over the
 configured period. It cannot establish months of uptime or rule out heap leaks.
 
-## Diagnose failures and use in CI
+## Diagnose failures and check compatibility
 
 * Start with `mtconnect-ignition/gateway-tests/target/failsafe-reports/`.
   Check the first failing assertion and its expected value, status or timestamp.
@@ -204,10 +204,7 @@ configured period. It cannot establish months of uptime or rule out heap leaks.
   inspect the exact generated project with `docker compose ls` and the
   preserved logs before removing its resources. Avoid global Docker cleanup.
   Logs and captures can contain machine identifiers. Keep them private.
-* Keep [ordinary CI](../.github/workflows/build.yml) Docker-free. Add a separate
-  trusted Linux job for the opt-in commands. Use a fresh checkout per job, allow
-  time for cold image builds and archive the above diagnostics on failure before
-  cleaning. Run the routine suite on driver changes. Run all groups and inspect
+* Run the routine suite on driver changes. Run all groups and inspect
   native skips before a release or dependency upgrade.
 * The image version defaults to `ignition-sdk.version`. To check runtime
   compatibility, pass `-Dignition.image.version=8.3.11` with the candidate

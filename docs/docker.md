@@ -16,8 +16,7 @@ docker pull ghcr.io/kevinherron/mtconnect-server:1.2.3
 ```
 
 Alternatively, download the archive for your Docker host from
-[GitHub Releases](https://github.com/kevinherron/mtconnect/releases)
-or extract it from a [manual workflow artifact](../README.md#downloads).
+[GitHub Releases](https://github.com/kevinherron/mtconnect/releases).
 
 | Linux architecture | Load the image |
 | --- | --- |
@@ -27,8 +26,6 @@ or extract it from a [manual workflow artifact](../README.md#downloads).
 Use the image name and tag printed by Docker in place of
 `mtconnect-server:local` in the [run commands](#connect-your-own-agent).
 Archive tags end in `-amd64` or `-arm64`, for example `1.2.3-arm64`.
-Manual builds use `sha-` and the first 12 characters of the commit ID
-in place of the release version.
 
 ## Try the demo agent
 
