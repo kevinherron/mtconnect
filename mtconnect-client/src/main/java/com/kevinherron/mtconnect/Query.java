@@ -2,22 +2,30 @@ package com.kevinherron.mtconnect;
 
 import java.math.BigInteger;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Immutable MTConnect query options. Supply literal device names, XPath and IDs. The client
  * performs percent encoding when constructing the request.
  */
 public final class Query {
+  private static final Query EMPTY = new Query(null, List.of(), Map.of());
+  private static final Set<String> DEVICE_TYPES = Set.of("Device", "Agent");
+  private static final Set<String> PROBE_PARAMS = Set.of("deviceType");
+  private static final Set<String> CURRENT_PARAMS =
+      Set.of("deviceType", "path", "at", "interval", "frequency");
+  private static final Set<String> SAMPLE_PARAMS =
+      Set.of("deviceType", "path", "from", "to", "count", "interval", "frequency", "heartbeat");
+  private static final Set<String> ASSETS_PARAMS = Set.of("count", "type", "removed");
+  private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+
   private final String device;
   private final List<String> ids;
   private final Map<String, String> parameters;
@@ -29,7 +37,7 @@ public final class Query {
   }
 
   public static Query empty() {
-    return new Query(null, List.of(), Map.of());
+    return EMPTY;
   }
 
   public Query device(String nameOrUuid) {
@@ -37,7 +45,7 @@ public final class Query {
   }
 
   public Query deviceType(String type) {
-    require(Set.of("Device", "Agent").contains(type), "Expected Device or Agent");
+    require(DEVICE_TYPES.contains(type), "Expected Device or Agent");
     return with("deviceType", type);
   }
 
@@ -86,7 +94,17 @@ public final class Query {
   /** Request specific assets by ID. Supply each literal ID as a separate argument. */
   public Query assetIds(String... assetIds) {
     require(assetIds.length > 0, "Expected at least one asset ID");
-    return new Query(device, Arrays.stream(assetIds).map(Query::segment).toList(), parameters);
+    List<String> encoded;
+    if (assetIds.length == 1) {
+      encoded = List.of(segment(assetIds[0]));
+    } else {
+      var list = new ArrayList<String>(assetIds.length);
+      for (String assetId : assetIds) {
+        list.add(segment(assetId));
+      }
+      encoded = Collections.unmodifiableList(list);
+    }
+    return new Query(device, encoded, parameters);
   }
 
   public Query type(String assetType) {
@@ -119,7 +137,8 @@ public final class Query {
     validate(operation, stream);
 
     String prefix = base.toASCIIString();
-    StringBuilder uri = new StringBuilder(prefix);
+    StringBuilder uri = new StringBuilder(prefix.length() + 32);
+    uri.append(prefix);
     if (!prefix.endsWith("/")) {
       uri.append('/');
     }
@@ -129,15 +148,22 @@ public final class Query {
     if (ids.isEmpty()) {
       uri.append(operation);
     } else {
-      uri.append("asset/").append(String.join(";", ids));
+      uri.append("asset/");
+      for (int i = 0; i < ids.size(); i++) {
+        if (i > 0) {
+          uri.append(';');
+        }
+        uri.append(ids.get(i));
+      }
     }
 
     if (!parameters.isEmpty()) {
-      uri.append('?')
-          .append(
-              parameters.entrySet().stream()
-                  .map(p -> p.getKey() + "=" + encode(p.getValue()))
-                  .collect(Collectors.joining("&")));
+      char separator = '?';
+      for (var entry : parameters.entrySet()) {
+        uri.append(separator).append(entry.getKey()).append('=');
+        appendEncoded(uri, entry.getValue());
+        separator = '&';
+      }
     }
     return URI.create(uri.toString());
   }
@@ -145,19 +171,10 @@ public final class Query {
   private void validate(String operation, boolean stream) {
     Set<String> allowed =
         switch (operation) {
-          case "probe" -> Set.of("deviceType");
-          case "current" -> Set.of("deviceType", "path", "at", "interval", "frequency");
-          case "sample" ->
-              Set.of(
-                  "deviceType",
-                  "path",
-                  "from",
-                  "to",
-                  "count",
-                  "interval",
-                  "frequency",
-                  "heartbeat");
-          case "assets" -> Set.of("count", "type", "removed");
+          case "probe" -> PROBE_PARAMS;
+          case "current" -> CURRENT_PARAMS;
+          case "sample" -> SAMPLE_PARAMS;
+          case "assets" -> ASSETS_PARAMS;
           default -> throw new IllegalArgumentException(operation);
         };
     require(allowed.containsAll(parameters.keySet()), "Unsupported parameter for " + operation);
@@ -180,7 +197,8 @@ public final class Query {
               > 0,
           "to must be greater than from");
     }
-    if (parameters.getOrDefault("count", "").startsWith("-")) {
+    String count = parameters.get("count");
+    if (count != null && count.startsWith("-")) {
       require(
           operation.equals("sample") && !stream && !parameters.containsKey("to"),
           "Invalid negative count");
@@ -193,7 +211,73 @@ public final class Query {
   }
 
   private static String encode(String text) {
-    return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20");
+    int len = text.length();
+    int i = 0;
+    while (i < len && isUnreserved(text.charAt(i))) {
+      i++;
+    }
+    if (i == len) {
+      return text;
+    }
+    var out = new StringBuilder(len + 16);
+    appendEncoded(out, text);
+    return out.toString();
+  }
+
+  private static void appendEncoded(StringBuilder out, String text) {
+    int len = text.length();
+    int i = 0;
+    while (i < len && isUnreserved(text.charAt(i))) {
+      i++;
+    }
+    if (i == len) {
+      out.append(text);
+      return;
+    }
+    if (i > 0) {
+      out.append(text, 0, i);
+    }
+    for (; i < len; i++) {
+      char c = text.charAt(i);
+      if (isUnreserved(c)) {
+        out.append(c);
+      } else if (c < 0x80) {
+        appendPercentEncoded(out, c);
+      } else if (c < 0x800) {
+        appendPercentEncoded(out, 0xC0 | (c >> 6));
+        appendPercentEncoded(out, 0x80 | (c & 0x3F));
+      } else if (Character.isHighSurrogate(c)
+          && i + 1 < len
+          && Character.isLowSurrogate(text.charAt(i + 1))) {
+        int cp = Character.toCodePoint(c, text.charAt(++i));
+        appendPercentEncoded(out, 0xF0 | (cp >> 18));
+        appendPercentEncoded(out, 0x80 | ((cp >> 12) & 0x3F));
+        appendPercentEncoded(out, 0x80 | ((cp >> 6) & 0x3F));
+        appendPercentEncoded(out, 0x80 | (cp & 0x3F));
+      } else if (Character.isSurrogate(c)) {
+        appendPercentEncoded(out, 0xEF);
+        appendPercentEncoded(out, 0xBF);
+        appendPercentEncoded(out, 0xBD);
+      } else {
+        appendPercentEncoded(out, 0xE0 | (c >> 12));
+        appendPercentEncoded(out, 0x80 | ((c >> 6) & 0x3F));
+        appendPercentEncoded(out, 0x80 | (c & 0x3F));
+      }
+    }
+  }
+
+  private static boolean isUnreserved(char c) {
+    return (c >= 'A' && c <= 'Z')
+        || (c >= 'a' && c <= 'z')
+        || (c >= '0' && c <= '9')
+        || c == '-'
+        || c == '_'
+        || c == '.'
+        || c == '~';
+  }
+
+  private static void appendPercentEncoded(StringBuilder out, int b) {
+    out.append('%').append(HEX[(b >> 4) & 0xF]).append(HEX[b & 0xF]);
   }
 
   private static void require(boolean condition, String message) {

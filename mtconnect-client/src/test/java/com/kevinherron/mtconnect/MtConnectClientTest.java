@@ -343,6 +343,36 @@ class MtConnectClientTest {
     }
   }
 
+  @Test
+  void closingOneClientDoesNotDisableAnotherClientsTimeouts() throws IOException {
+    try (var agent =
+            new TestAgent(
+                exchange -> {
+                  exchange.sendResponseHeaders(200, 0);
+                  exchange.getResponseBody().write('<');
+                  exchange.getResponseBody().flush();
+                  stall();
+                });
+        var first = agent.client().timeout(Duration.ofMillis(300)).build();
+        var second = agent.client().timeout(Duration.ofMillis(300)).build()) {
+      first.close();
+      assertThrows(HttpTimeoutException.class, second::probe);
+    }
+  }
+
+  @Test
+  void queryEncodingPreservesRfc3986UnreservedAndEncodesUtf8() {
+    assertSame(Query.empty(), Query.empty());
+    var base = URI.create("https://example.org");
+    assertEquals(
+        "https://example.org/dev_1-a.b~c/sample?path=%2F%2FA%5B%40x%3D%27%C3%A9%E6%B2%B9%F0%9F%94%A7%27%5D",
+        Query.empty()
+            .device("dev_1-a.b~c")
+            .path("//A[@x='é油\uD83D\uDD27']")
+            .uri(base, "sample", false)
+            .toASCIIString());
+  }
+
   private static void stall() {
     try {
       new CountDownLatch(1).await();

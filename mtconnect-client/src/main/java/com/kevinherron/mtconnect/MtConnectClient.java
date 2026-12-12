@@ -9,6 +9,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -24,15 +25,30 @@ import java.util.function.Consumer;
  * Use try-with-resources to release outstanding requests and subscriptions.
  */
 public final class MtConnectClient implements AutoCloseable {
+  private static final ScheduledThreadPoolExecutor DEADLINE_TIMER = createDeadlineTimer();
+
   private final URI base;
   private final HttpClient http;
   private final Map<String, String> headers;
   private final Duration timeout;
   private final int maxBytes;
-  private final ScheduledThreadPoolExecutor timer;
+  private final Consumer<Exchange> releaseExchange = this::release;
   private final Set<Exchange> exchanges = new HashSet<>();
   private final Set<Follower> followers = new HashSet<>();
   private boolean closed;
+
+  private static ScheduledThreadPoolExecutor createDeadlineTimer() {
+    var executor =
+        new ScheduledThreadPoolExecutor(
+            1,
+            r -> {
+              Thread t = new Thread(r, "mtconnect-deadline");
+              t.setDaemon(true);
+              return t;
+            });
+    executor.setRemoveOnCancelPolicy(true);
+    return executor;
+  }
 
   private MtConnectClient(Builder builder) {
     base = builder.base;
@@ -46,15 +62,6 @@ public final class MtConnectClient implements AutoCloseable {
                 .build();
     headers = Map.copyOf(builder.headers);
     maxBytes = builder.maxBytes;
-    timer =
-        new ScheduledThreadPoolExecutor(
-            1,
-            r -> {
-              Thread t = new Thread(r, "mtconnect-deadline");
-              t.setDaemon(true);
-              return t;
-            });
-    timer.setRemoveOnCancelPolicy(true);
   }
 
   /**
@@ -261,29 +268,65 @@ public final class MtConnectClient implements AutoCloseable {
     }
   }
 
-  private synchronized Exchange open(URI uri) throws IOException {
-    if (closed) {
-      throw new IOException("Client closed");
+  private Exchange open(URI uri) throws IOException {
+    synchronized (this) {
+      if (closed) {
+        throw new IOException("Client closed");
+      }
     }
     if (Thread.currentThread().isInterrupted()) {
       throw new InterruptedIOException("Request interrupted");
     }
+
     var request = HttpRequest.newBuilder(uri).GET().timeout(timeout);
-    headers.forEach(request::header);
+    for (var header : headers.entrySet()) {
+      request.header(header.getKey(), header.getValue());
+    }
     var pending = http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-    var call = new Exchange(pending, this::release, timer, timeout.toMillis());
-    exchanges.add(call);
+    var call = new Exchange(pending, releaseExchange, DEADLINE_TIMER, timeout.toMillis());
+
+    boolean accepted;
+    boolean interrupted = false;
+    synchronized (this) {
+      if (closed) {
+        accepted = false;
+      } else if (Thread.currentThread().isInterrupted()) {
+        interrupted = true;
+        accepted = false;
+      } else {
+        exchanges.add(call);
+        accepted = true;
+      }
+    }
+    if (!accepted) {
+      call.close();
+      if (interrupted) {
+        throw new InterruptedIOException("Request interrupted");
+      }
+      throw new IOException("Client closed");
+    }
     return call;
   }
 
   // A JDK HTTP response InputStream can remain blocked after Thread.interrupt().
   // Explicitly close only the exchanges initiated by this subscription's dedicated worker.
   void cancelRequests(Thread worker) {
-    List<Exchange> active;
+    List<Exchange> active = null;
     synchronized (this) {
-      active = exchanges.stream().filter(call -> call.ownedBy(worker)).toList();
+      for (Exchange call : exchanges) {
+        if (call.ownedBy(worker)) {
+          if (active == null) {
+            active = new ArrayList<>();
+          }
+          active.add(call);
+        }
+      }
     }
-    active.forEach(Exchange::close);
+    if (active != null) {
+      for (int i = 0; i < active.size(); i++) {
+        active.get(i).close();
+      }
+    }
   }
 
   private synchronized void release(Exchange call) {
@@ -305,7 +348,6 @@ public final class MtConnectClient implements AutoCloseable {
     }
     subscriptions.forEach(Follower::close);
     active.forEach(Exchange::close);
-    timer.shutdownNow();
   }
 
   public static final class Builder {

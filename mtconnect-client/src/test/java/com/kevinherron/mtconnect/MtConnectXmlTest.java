@@ -394,4 +394,108 @@ class MtConnectXmlTest {
       assertSame(failure, assertThrows(IOException.class, () -> MtConnectXml.parse(input)));
     }
   }
+
+  @Test
+  void namespaceValidationMatchesExactVersionPattern() {
+    assertTrue(MtConnectXml.isNamespace("", "MTConnectDevices"));
+    assertTrue(
+        MtConnectXml.isNamespace("urn:mtconnect.com:MTConnectDevices:1.0", "MTConnectDevices"));
+    assertTrue(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectStreams:2.7", "MTConnectStreams"));
+    assertTrue(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectAssets:2.0.1", "MTConnectAssets"));
+
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.net:MTConnectDevices:2.0", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectAssets:2.0", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectDevices:2", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectDevices:2.", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectDevices:.2", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectDevices:2..0", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectDevices:2.0a", "MTConnectDevices"));
+    assertFalse(
+        MtConnectXml.isNamespace("urn:mtconnect.org:MTConnectDevices:2.٠", "MTConnectDevices"));
+  }
+
+  @Test
+  void reuseInstanceFactoryHandlesSuccessErrorAndReleasesInputStream() throws IOException {
+    var factory = MtConnectXml.createFactory(true);
+    var input = bytes(page(2, 1, position(1)));
+    var ref = new java.lang.ref.WeakReference<>(input);
+    var first = (Streams) MtConnectXml.decode(factory, input, 8192, null);
+    assertEquals("10", first.observations().get(0).value());
+    input = null;
+    for (int i = 0; i < 20 && ref.get() != null; i++) {
+      System.gc();
+    }
+    assertNull(ref.get(), "Reused XMLInputFactory must not retain the previous InputStream");
+    java.lang.ref.Reference.reachabilityFence(factory);
+
+    // After a parse error on a reused factory, recreating the factory keeps parsing clean.
+    assertThrows(
+        MtConnectParseException.class,
+        () -> MtConnectXml.decode(factory, bytes("<MTConnectStreams><broken"), 8192, null));
+    var fresh = MtConnectXml.createFactory(true);
+    var second = (Streams) MtConnectXml.decode(fresh, bytes(page(3, 2, position(2))), 8192, null);
+    assertEquals("20", second.observations().get(0).value());
+  }
+
+  @Test
+  void incrementalStreamingEnforcesLimitsPreservesNamespacesAndRejectsBadStreamsCount()
+      throws IOException {
+    String xml =
+        """
+        <MTConnectStreams xmlns="urn:mtconnect.org:MTConnectStreams:2.7">
+          <Header instanceId="1" nextSequence="3"/>
+          <Streams xmlns:v="urn:vendor">
+            <DeviceStream uuid="u" xmlns:d="urn:dev">
+              <ComponentStream componentId="c">
+                <Samples>
+                  <v:Custom d:tag="1" dataItemId="x" sequence="1" timestamp="%1$s">val</v:Custom>
+                  <v:Ignored id="not-an-obs">skip</v:Ignored>
+                  <Position dataItemId="y" sequence="2" timestamp="%1$s">20</Position>
+                </Samples>
+              </ComponentStream>
+            </DeviceStream>
+          </Streams>
+        </MTConnectStreams>"""
+            .formatted(TIME);
+
+    var delivered = new ArrayList<Observation>();
+    Header header = MtConnectXml.readObservations(bytes(xml), 8192, delivered::add);
+    assertEquals(BigInteger.valueOf(3), header.nextSequence());
+    assertEquals(2, delivered.size());
+    assertEquals("urn:vendor", delivered.get(0).element().namespaces().get("v"));
+    assertEquals("urn:dev", delivered.get(0).element().namespaces().get("d"));
+    assertSame(delivered.get(0).timestamp(), delivered.get(1).timestamp());
+    assertTrue(delivered.get(0).element().toXml().contains("xmlns:v=\"urn:vendor\""));
+
+    String missingStreams =
+        "<MTConnectStreams><Header instanceId='1' nextSequence='2'/></MTConnectStreams>";
+    assertThrows(
+        MtConnectParseException.class,
+        () -> MtConnectXml.readObservations(bytes(missingStreams), 8192, o -> {}));
+
+    String duplicateStreams =
+        "<MTConnectStreams><Header instanceId='1' nextSequence='2'/><Streams/><Streams/></MTConnectStreams>";
+    assertThrows(
+        MtConnectParseException.class,
+        () -> MtConnectXml.readObservations(bytes(duplicateStreams), 8192, o -> {}));
+
+    String tooDeepInSkipped =
+        "<MTConnectStreams><Header instanceId='1' nextSequence='2'/><Streams>"
+            + "<v:Ext xmlns:v='urn:v'>"
+            + "<x>".repeat(130)
+            + "</x>".repeat(130)
+            + "</v:Ext></Streams></MTConnectStreams>";
+    assertThrows(
+        MtConnectParseException.class,
+        () -> MtConnectXml.readObservations(bytes(tooDeepInSkipped), 32768, o -> {}));
+  }
 }

@@ -3,9 +3,12 @@ package com.kevinherron.mtconnect;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.util.AbstractList;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.StringTokenizer;
+import java.util.RandomAccess;
 
 /**
  * A sample, event or condition resolved to its device and component. The local name gives the
@@ -19,6 +22,8 @@ public record Observation(
     BigInteger sequence,
     Instant timestamp,
     XmlElement element) {
+  private static final String UNAVAILABLE = "UNAVAILABLE";
+
   public String type() {
     return element.localName();
   }
@@ -28,19 +33,52 @@ public record Observation(
   }
 
   public boolean unavailable() {
-    return "UNAVAILABLE".equals(value().strip())
+    return isUnavailableText(element.textSegments())
         || element.flag("isUnavailable")
         || ("CONDITION".equals(category) && "Unavailable".equals(type()));
   }
 
+  private static boolean isUnavailableText(List<String> segments) {
+    int matched = 0;
+    for (int s = 0; s < segments.size(); s++) {
+      String segment = segments.get(s);
+      int len = segment.length();
+      for (int i = 0; i < len; i++) {
+        char c = segment.charAt(i);
+        if (matched == 0) {
+          if (Character.isWhitespace(c)) {
+            continue;
+          }
+          if (c != UNAVAILABLE.charAt(0)) {
+            return false;
+          }
+          matched = 1;
+        } else if (matched < UNAVAILABLE.length()) {
+          if (c != UNAVAILABLE.charAt(matched)) {
+            return false;
+          }
+          matched++;
+        } else if (!Character.isWhitespace(c)) {
+          return false;
+        }
+      }
+    }
+    return matched == UNAVAILABLE.length();
+  }
+
   /** Asset identity for a lifecycle event, or null if the observation designates no asset. */
   public String assetId() {
-    if (!"EVENT".equals(category) || unavailable()) {
+    if (!"EVENT".equals(category)) {
       return null;
     }
     return switch (type()) {
-      case "AssetAdded", "AssetChanged", "AssetRemoved" ->
-          value().isBlank() ? null : value().strip();
+      case "AssetAdded", "AssetChanged", "AssetRemoved" -> {
+        if (unavailable()) {
+          yield null;
+        }
+        String text = value().strip();
+        yield text.isEmpty() ? null : text;
+      }
       default -> null;
     };
   }
@@ -60,21 +98,91 @@ public record Observation(
    * data.
    */
   public double[] numbers() {
-    var tokens = new StringTokenizer(value());
-    double[] values = new double[tokens.countTokens()];
-    if (values.length == 0) {
+    return numbers(0);
+  }
+
+  double[] numbers(int expectedCount) {
+    String text = value();
+    int len = text.length();
+    int i = 0;
+    while (i < len && isTokenDelimiter(text.charAt(i))) {
+      i++;
+    }
+    if (i == len) {
       throw new NumberFormatException("Empty numeric observation");
     }
-    for (int i = 0; i < values.length; i++) {
-      String token = tokens.nextToken();
-      values[i] =
-          switch (token) {
-            case "INF" -> Double.POSITIVE_INFINITY;
-            case "-INF" -> Double.NEGATIVE_INFINITY;
-            default -> Double.parseDouble(token);
-          };
+
+    int start = i;
+    while (i < len && !isTokenDelimiter(text.charAt(i))) {
+      i++;
     }
-    return values;
+    double first = parseDoubleToken(text, start, i);
+
+    while (i < len && isTokenDelimiter(text.charAt(i))) {
+      i++;
+    }
+    if (i == len) {
+      return new double[] {first};
+    }
+
+    int initialCapacity;
+    if (expectedCount > 1) {
+      int maxPossible = Math.max(2, (len + 1) / 2);
+      initialCapacity = Math.min(expectedCount, maxPossible);
+    } else if (len > 64) {
+      initialCapacity = countTokens(text, i, len) + 1;
+    } else {
+      initialCapacity = 4;
+    }
+    double[] values = new double[initialCapacity];
+    values[0] = first;
+    int count = 1;
+
+    while (i < len) {
+      start = i;
+      while (i < len && !isTokenDelimiter(text.charAt(i))) {
+        i++;
+      }
+      if (count == values.length) {
+        values = Arrays.copyOf(values, count * 2);
+      }
+      values[count++] = parseDoubleToken(text, start, i);
+      while (i < len && isTokenDelimiter(text.charAt(i))) {
+        i++;
+      }
+    }
+    return count == values.length ? values : Arrays.copyOf(values, count);
+  }
+
+  private static int countTokens(String text, int offset, int len) {
+    int count = 0;
+    int i = offset;
+    while (i < len) {
+      count++;
+      while (i < len && !isTokenDelimiter(text.charAt(i))) {
+        i++;
+      }
+      while (i < len && isTokenDelimiter(text.charAt(i))) {
+        i++;
+      }
+    }
+    return count;
+  }
+
+  private static boolean isTokenDelimiter(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+  }
+
+  private static double parseDoubleToken(String text, int start, int end) {
+    int tokenLen = end - start;
+    if (tokenLen == 3 && text.regionMatches(start, "INF", 0, 3)) {
+      return Double.POSITIVE_INFINITY;
+    }
+    if (tokenLen == 4 && text.regionMatches(start, "-INF", 0, 4)) {
+      return Double.NEGATIVE_INFINITY;
+    }
+    String token = (start == 0 && end == text.length()) ? text : text.substring(start, end);
+    return Double.parseDouble(token);
   }
 
   /**
@@ -98,7 +206,7 @@ public record Observation(
       throw new IllegalArgumentException("Missing sampleRate");
     }
     double rate = Double.parseDouble(frequency);
-    double[] values = numbers();
+    double[] values = numbers(count);
     if (count != values.length
         || !Double.isFinite(rate)
         || rate <= 0
@@ -107,29 +215,63 @@ public record Observation(
     }
 
     // Compute each offset independently to avoid accumulating per-sample rounding error.
-    return new AbstractList<>() {
-      @Override
-      public int size() {
-        return count;
-      }
+    return new TimeSeries(timestamp, rate, values);
+  }
 
-      @Override
-      public Point get(int index) {
-        Objects.checkIndex(index, count);
-        long offset = Math.round((count - 1 - index) * 1e9 / rate);
-        return new Point(timestamp.minusNanos(offset), values[index]);
-      }
-    };
+  private static final class TimeSeries extends AbstractList<Point> implements RandomAccess {
+    private final Instant timestamp;
+    private final double rate;
+    private final double[] values;
+
+    TimeSeries(Instant timestamp, double rate, double[] values) {
+      this.timestamp = timestamp;
+      this.rate = rate;
+      this.values = values;
+    }
+
+    @Override
+    public int size() {
+      return values.length;
+    }
+
+    @Override
+    public Point get(int index) {
+      Objects.checkIndex(index, values.length);
+      long offset = Math.round((values.length - 1 - index) * 1e9 / rate);
+      return new Point(timestamp.minusNanos(offset), values[index]);
+    }
   }
 
   public record Point(Instant timestamp, double value) {}
 
   /** Rows of a data set or table, including removal markers. */
   public List<Entry> entries() {
-    return element.children().stream()
-        .filter(e -> e.localName().endsWith("Entry"))
-        .map(Entry::new)
-        .toList();
+    List<XmlElement> children = element.children();
+    int size = children.size();
+    if (size == 0) {
+      return List.of();
+    }
+    Entry first = null;
+    List<Entry> result = null;
+    for (int i = 0; i < size; i++) {
+      XmlElement child = children.get(i);
+      if (child.localName().endsWith("Entry")) {
+        Entry entry = new Entry(child);
+        if (first == null) {
+          first = entry;
+        } else {
+          if (result == null) {
+            result = new ArrayList<>(size);
+            result.add(first);
+          }
+          result.add(entry);
+        }
+      }
+    }
+    if (result != null) {
+      return Collections.unmodifiableList(result);
+    }
+    return first != null ? List.of(first) : List.of();
   }
 
   public record Entry(XmlElement element) {
@@ -146,7 +288,31 @@ public record Observation(
     }
 
     public List<XmlElement> cells() {
-      return element.children().stream().filter(e -> e.localName().endsWith("Cell")).toList();
+      List<XmlElement> children = element.children();
+      int size = children.size();
+      if (size == 0) {
+        return List.of();
+      }
+      XmlElement first = null;
+      List<XmlElement> result = null;
+      for (int i = 0; i < size; i++) {
+        XmlElement child = children.get(i);
+        if (child.localName().endsWith("Cell")) {
+          if (first == null) {
+            first = child;
+          } else {
+            if (result == null) {
+              result = new ArrayList<>(size);
+              result.add(first);
+            }
+            result.add(child);
+          }
+        }
+      }
+      if (result != null) {
+        return Collections.unmodifiableList(result);
+      }
+      return first != null ? List.of(first) : List.of();
     }
   }
 }
