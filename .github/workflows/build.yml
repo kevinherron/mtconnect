@@ -2,6 +2,9 @@ name: Build
 
 on:
   push:
+    branches: ['**']
+    # The distribution workflow verifies release tags with the release version.
+    tags-ignore: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
 
 permissions:

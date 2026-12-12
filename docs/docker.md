@@ -1,7 +1,37 @@
 # Run the MTConnect OPC UA server in Docker
 
-Build the image locally from the repository root. The [Dockerfile](../mtconnect-server/Dockerfile)
+The [Dockerfile](../mtconnect-server/Dockerfile)
 packages the standalone JAR and its runtime libraries with a Java 17 JRE.
+Use a published image to [connect your own agent](#connect-your-own-agent)
+or build the demo from source.
+
+## Use a published image
+
+Pull a release from GitHub Container Registry. Docker selects the Linux AMD64
+or ARM64 image for your host. Replace `1.2.3` with the release version,
+omitting the leading `v`.
+
+```sh
+docker pull ghcr.io/kevinherron/mtconnect-server:1.2.3
+```
+
+Alternatively, download the archive for your Docker host from
+[GitHub Releases](https://github.com/kevinherron/mtconnect/releases)
+or extract it from a [manual workflow artifact](../README.md#downloads).
+
+| Linux architecture | Load the image |
+| --- | --- |
+| AMD64 (`x86_64`) | `docker load --input mtconnect-server-linux-amd64.tar.gz` |
+| ARM64 (`aarch64`) | `docker load --input mtconnect-server-linux-arm64.tar.gz` |
+
+Use the image name and tag printed by Docker in place of
+`mtconnect-server:local` in the [run commands](#connect-your-own-agent).
+Archive tags end in `-amd64` or `-arm64`, for example `1.2.3-arm64`.
+Manual builds use `sha-` and the first 12 characters of the commit ID
+in place of the release version.
+
+## Try the demo agent
+
 Follow the [build setup](../README.md#build-and-test) for mise. Use a current
 Docker Compose plugin that supports `--wait` and [`!reset`](https://docs.docker.com/reference/compose-file/merge/#reset-value).
 The demo uses `!reset` to remove the agent's host port.
@@ -9,8 +39,6 @@ The demo uses `!reset` to remove the agent's host port.
 Docker Engine versions before 28.0.0 can expose [ports published on localhost](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
 to other machines on the same network segment. Use a current engine for the
 unsecured demo.
-
-## Try the demo agent
 
 Free port 4840 and run the following commands.
 

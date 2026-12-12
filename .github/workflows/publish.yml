@@ -1,0 +1,138 @@
+name: Build distributions
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.docker.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v2
+
+      - name: Build and verify both distributions
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=${GITHUB_REF_NAME#v}
+            mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.26.0:set \
+              -DnewVersion="$version" -DgenerateBackupPoms=false
+            echo "IMAGE_TAG=$version" >> "$GITHUB_ENV"
+          else
+            echo "IMAGE_TAG=sha-${GITHUB_SHA:0:12}" >> "$GITHUB_ENV"
+          fi
+          mvn -B -ntp clean verify
+          python3 .github/scripts/check_architecture.py
+          java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Package the server images
+        id: docker
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/mtconnect-server:$IMAGE_TAG"
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" --tag "$image-$arch" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$IMAGE_TAG" \
+              --output type=docker,dest=- mtconnect-server \
+              | gzip -1 > "mtconnect-server-linux-$arch.tar.gz"
+          done
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify the module signer
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -o module-signer.jar \
+            https://github.com/kevinherron/module-signer/releases/download/v1.0.0-RC1/module-signer-1.0.0-RC1.jar
+          echo 'd01bee4a5bc20924fc19bcd7a9e3c1c04acc8f021f37319f71af3e6065b312d3  module-signer.jar' | sha256sum --check
+
+      - name: Sign the Ignition module
+        working-directory: mtconnect-ignition/build/target
+        env:
+          CODESIGN_PFX: ${{ secrets.CODESIGN_PFX }}
+          CODESIGN_P7B: ${{ secrets.CODESIGN_P7B }}
+          CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
+        run: |
+          : "${CODESIGN_PFX:?Missing CODESIGN_PFX secret}"
+          : "${CODESIGN_P7B:?Missing CODESIGN_P7B secret}"
+          : "${CODESIGN_PASSWORD:?Missing CODESIGN_PASSWORD secret}"
+
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s' "$CODESIGN_PFX" | base64 --decode > "$signing_dir/keystore.pfx"
+          printf '%s' "$CODESIGN_P7B" | base64 --decode > "$signing_dir/certificates.p7b"
+
+          java -jar "$RUNNER_TEMP/module-signer.jar" \
+            -keystore="$signing_dir/keystore.pfx" -keystore-pwd="$CODESIGN_PASSWORD" \
+            -alias=codesign -alias-pwd="$CODESIGN_PASSWORD" \
+            -chain="$signing_dir/certificates.p7b" \
+            -module-in=MTConnect-Driver-unsigned.modl \
+            -module-out=MTConnect-Driver-signed.modl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MTConnect-Driver-signed.modl
+          path: mtconnect-ignition/build/target/MTConnect-Driver-signed.modl
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mtconnect-server-linux-amd64
+          path: mtconnect-server-linux-amd64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mtconnect-server-linux-arm64
+          path: mtconnect-server-linux-arm64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish the multi-platform server image to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load --input "mtconnect-server-linux-$arch.tar.gz"
+            docker push "$IMAGE-$arch"
+          done
+          docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
+
+      - name: Publish both distributions to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes --notes "Pull the Linux AMD64 or ARM64 server image with \`docker pull $IMAGE\`." \
+            MTConnect-Driver-signed.modl mtconnect-server-linux-amd64.tar.gz mtconnect-server-linux-arm64.tar.gz

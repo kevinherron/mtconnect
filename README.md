@@ -18,6 +18,21 @@ equipment commands, write-back or historical storage.
 | Add agents to an existing Milo server | [Shared runtime](docs/core.md) or [direct binding](docs/binding.md) for caller-owned HTTP clients |
 | Check support for a device, data item or asset | [Compatibility and mapping coverage](docs/coverage.md) |
 
+## Downloads
+
+Each [GitHub release](https://github.com/kevinherron/mtconnect/releases)
+includes both distributions.
+
+| File | Use |
+| --- | --- |
+| `MTConnect-Driver-signed.modl` | [Install on an Ignition Gateway](docs/ignition.md#install-on-a-gateway) |
+| `mtconnect-server-linux-amd64.tar.gz` | [Run the server on Linux AMD64](docs/docker.md#use-a-published-image) |
+| `mtconnect-server-linux-arm64.tar.gz` | [Run the server on Linux ARM64](docs/docker.md#use-a-published-image) |
+
+For a build from a trusted branch or tag, run **[Build distributions](https://github.com/kevinherron/mtconnect/actions/workflows/publish.yml)**
+in GitHub Actions. Download the artifacts from the run summary and extract
+the ZIP files. Manual runs leave GitHub Releases and GHCR unchanged.
+
 ## Try the standalone server with Docker Compose
 
 This local demo builds the server and starts a C++ agent that replays Mazak
@@ -95,6 +110,21 @@ repository, run `mise exec -- mvn -pl mtconnect-client -am clean install`.
 The library coordinates are `com.kevinherron.mtconnect:mtconnect-client:0.1.0-SNAPSHOT`.
 Use `mtconnect-core` or `mtconnect-opc-ua` in place of `mtconnect-client`
 to include the corresponding Milo integration.
+
+## Publish a release
+
+Configure the [signing secrets](docs/ignition.md#signing-secrets) before the
+first distribution build. Push a new tag in the form `vMAJOR.MINOR.PATCH`
+on a trusted commit. For example, `v1.2.3` sets the Maven and Ignition
+versions to `1.2.3` in the runner's checkout.
+
+The [workflow](.github/workflows/publish.yml) runs the full verification
+suite and attaches the signed module and both Docker archives to the GitHub
+release. It publishes both images under one GHCR tag, such as
+`ghcr.io/kevinherron/mtconnect-server:1.2.3`. Docker selects the image for
+the host architecture.
+After the first push, [set the package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+to public to allow anonymous pulls.
 
 ## Contributing
 
