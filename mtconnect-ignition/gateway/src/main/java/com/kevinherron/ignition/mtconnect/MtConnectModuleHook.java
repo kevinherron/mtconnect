@@ -8,10 +8,12 @@ import com.inductiveautomation.ignition.gateway.opcua.server.AccessControlConfig
 import com.inductiveautomation.ignition.gateway.opcua.server.IgnitionOpcUaServer;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.AbstractDeviceModuleHook;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceExtensionPoint;
+import com.inductiveautomation.ignition.gateway.opcua.server.api.RolePermissionMapping;
 import com.kevinherron.mtconnect.core.MtConnectRuntime;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,12 +22,16 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
   private static final Logger logger = LoggerFactory.getLogger(MtConnectModuleHook.class);
   private static final String BUNDLE = "MtConnect";
 
+  // Keep the config typed as Object so only MtConnectModuleHook references internal OPC UA classes.
+  private record CachedDefaults(Object config, List<RolePermissionMapping> mappings) {}
+
   private final MtConnectRuntime runtime = new MtConnectRuntime();
   private final MtConnectDeviceExtensionPoint extension;
   private final OpcUaModule.ServerRestartListener listener = this::serverRestarted;
   private final OpcUaModule opcUa;
-  private boolean active;
-  private AccessControlConfig lastAccessControl;
+  private final AtomicReference<AccessControlConfig> lastAccessControl = new AtomicReference<>();
+  private final AtomicReference<CachedDefaults> cachedDefaults = new AtomicReference<>();
+  private volatile boolean active;
   private ScheduledFuture<?> permissionCheck;
 
   public MtConnectModuleHook() {
@@ -34,9 +40,24 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
 
   MtConnectModuleHook(OpcUaModule opcUa) {
     this.opcUa = opcUa;
-    extension =
-        new MtConnectDeviceExtensionPoint(
-            runtime, () -> opcUa.getAccessControlConfig().getDefaultDeviceRolePermissionMappings());
+    extension = new MtConnectDeviceExtensionPoint(runtime, this::defaultPermissions);
+  }
+
+  private List<RolePermissionMapping> defaultPermissions() {
+    AccessControlConfig config = opcUa.getAccessControlConfig();
+    if (config == null) {
+      return List.of();
+    }
+
+    CachedDefaults current = cachedDefaults.get();
+    if (current != null && current.config() == config) {
+      return current.mappings();
+    }
+
+    List<RolePermissionMapping> mappings =
+        List.copyOf(config.getDefaultDeviceRolePermissionMappings());
+    cachedDefaults.compareAndSet(current, new CachedDefaults(config, mappings));
+    return mappings;
   }
 
   @Override
@@ -51,7 +72,7 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
     try {
       opcUa.addServerRestartListener(listener);
       runtime.bind(opcUa.getServer().getServer());
-      lastAccessControl = opcUa.getAccessControlConfig();
+      lastAccessControl.set(opcUa.getAccessControlConfig());
       permissionCheck =
           context
               .getExecutionManager()
@@ -70,16 +91,19 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
     runtime.start();
   }
 
-  private synchronized void checkPermissions() {
-    if (!active) return;
+  private void checkPermissions() {
+    if (!active) {
+      return;
+    }
     try {
       // OPC UA replaces this snapshot on edits, including a revoke and restore between checks.
-      // Reads, events and sampling always use the live defaults. Only idle zero-interval items
-      // need a new sample when permission changes have no accompanying value change.
-      var current = opcUa.getAccessControlConfig();
-      if (current != lastAccessControl) {
+      // Reads, events and sampling always use the live defaults. Idle monitored items need
+      // a refresh when permission changes have no accompanying value change.
+      AccessControlConfig current = opcUa.getAccessControlConfig();
+      AccessControlConfig previous = lastAccessControl.get();
+      if (current != previous) {
         runtime.resampleZeroIntervalItems();
-        lastAccessControl = current;
+        lastAccessControl.compareAndSet(previous, current);
       }
     } catch (RuntimeException failure) {
       logger.warn("Unable to refresh MTConnect monitored items after a permission change", failure);
@@ -106,6 +130,8 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
       permissionCheck.cancel(false);
       permissionCheck = null;
     }
+    lastAccessControl.set(null);
+    cachedDefaults.set(null);
     opcUa.removeServerRestartListener(listener);
     try {
       runtime.close();

@@ -332,7 +332,7 @@ final class Nodes implements UaNodeContext {
       }
       previous.retire(ids, nextLinks);
     }
-    if (space.hasZeroIntervalItems()) {
+    if (space.hasSubscribedItems()) {
       // Replacements with static property values have no subsequent stream notification.
       for (int i = 0; i < stagedNodes.size(); i++) {
         UaNode node = stagedNodes.get(i);
@@ -357,7 +357,7 @@ final class Nodes implements UaNodeContext {
         removeLink(current, link);
       }
     }
-    boolean notify = space.hasZeroIntervalItems();
+    boolean notify = space.hasSubscribedItems();
     for (NodeId id : ids) {
       if (!retainedNodes.contains(id)) {
         current.removeNode(id);
@@ -438,10 +438,8 @@ final class Nodes implements UaNodeContext {
     @Override
     public void setAttribute(AttributeId attributeId, Object value) {
       super.setAttribute(attributeId, value);
-      if (attributeId == AttributeId.Value
-          && owner.isLive()
-          && owner.space.hasZeroIntervalItems()) {
-        owner.space.changed(getNodeId());
+      if (attributeId == AttributeId.Value && owner.isLive() && owner.space.hasSubscribedItems()) {
+        owner.space.changed(this);
       }
     }
   }
