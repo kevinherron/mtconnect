@@ -19,10 +19,12 @@ jobs:
     outputs:
       image: ${{ steps.docker.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+        with:
+          cache: false
 
       - name: Build and verify both distributions
         run: |
@@ -38,7 +40,11 @@ jobs:
           python3 .github/scripts/check_architecture.py
           java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline
 
-      - uses: docker/setup-buildx-action@v3
+      # The ARM64 image runs its build steps under emulation.
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Package the server images
         id: docker
@@ -54,6 +60,39 @@ jobs:
           done
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MTConnect-Driver-unsigned.modl
+          path: mtconnect-ignition/build/target/MTConnect-Driver-unsigned.modl
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mtconnect-server-linux-amd64
+          path: mtconnect-server-linux-amd64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mtconnect-server-linux-arm64
+          path: mtconnect-server-linux-arm64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  # Signing runs in its own job so the code signing key never shares a runner
+  # with the build, its dependencies or a third-party action. The release
+  # environment holds the key and only admits approved release tags.
+  sign:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MTConnect-Driver-unsigned.modl
+
       - name: Download and verify the module signer
         working-directory: ${{ runner.temp }}
         run: |
@@ -62,7 +101,6 @@ jobs:
           echo 'd01bee4a5bc20924fc19bcd7a9e3c1c04acc8f021f37319f71af3e6065b312d3  module-signer.jar' | sha256sum --check
 
       - name: Sign the Ignition module
-        working-directory: mtconnect-ignition/build/target
         env:
           CODESIGN_PFX: ${{ secrets.CODESIGN_PFX }}
           CODESIGN_P7B: ${{ secrets.CODESIGN_P7B }}
@@ -77,35 +115,22 @@ jobs:
           printf '%s' "$CODESIGN_PFX" | base64 --decode > "$signing_dir/keystore.pfx"
           printf '%s' "$CODESIGN_P7B" | base64 --decode > "$signing_dir/certificates.p7b"
 
-          java -jar "$RUNNER_TEMP/module-signer.jar" \
+          # The runner image supplies this JDK, so the job installs no tools.
+          "$JAVA_HOME_17_X64/bin/java" -jar "$RUNNER_TEMP/module-signer.jar" \
             -keystore="$signing_dir/keystore.pfx" -keystore-pwd="$CODESIGN_PASSWORD" \
             -alias=codesign -alias-pwd="$CODESIGN_PASSWORD" \
             -chain="$signing_dir/certificates.p7b" \
             -module-in=MTConnect-Driver-unsigned.modl \
             -module-out=MTConnect-Driver-signed.modl
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: MTConnect-Driver-signed.modl
-          path: mtconnect-ignition/build/target/MTConnect-Driver-signed.modl
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mtconnect-server-linux-amd64
-          path: mtconnect-server-linux-amd64.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mtconnect-server-linux-arm64
-          path: mtconnect-server-linux-arm64.tar.gz
-          compression-level: 0
+          path: MTConnect-Driver-signed.modl
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [build, sign]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -114,7 +139,7 @@ jobs:
     env:
       IMAGE: ${{ needs.build.outputs.image }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           merge-multiple: true
 
