@@ -22,8 +22,8 @@ final class MtConnectDevice extends AddressSpaceComposite implements Device {
   private final MtConnectDeviceConfig settings;
   private final AgentOptions options;
 
-  private MtConnectRuntime.Agent agent;
-  private String status = "Stopped";
+  private volatile MtConnectRuntime.Agent agent;
+  private volatile String status = "Stopped";
 
   MtConnectDevice(
       MtConnectRuntime runtime,
@@ -76,11 +76,12 @@ final class MtConnectDevice extends AddressSpaceComposite implements Device {
   }
 
   @Override
-  public synchronized String getStatus() {
-    if (agent == null) {
+  public String getStatus() {
+    MtConnectRuntime.Agent current = agent;
+    if (current == null) {
       return status;
     }
-    return switch (agent.state()) {
+    return switch (current.state()) {
       case CONNECTING -> "Connecting";
       case CONNECTED -> "Connected";
       case DISCONNECTED -> "Disconnected";
@@ -91,8 +92,8 @@ final class MtConnectDevice extends AddressSpaceComposite implements Device {
   @Override
   public synchronized void shutdown() {
     status = "Stopped";
-    if (agent != null) {
-      var previous = agent;
+    MtConnectRuntime.Agent previous = agent;
+    if (previous != null) {
       agent = null;
       previous.close();
     }

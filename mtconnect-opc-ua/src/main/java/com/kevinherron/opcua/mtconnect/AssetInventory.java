@@ -403,6 +403,16 @@ final class AssetInventory {
     }
   }
 
+  void release() {
+    Map<String, Entry> currentEntries = entries;
+    entries = Map.of();
+    activeTypes.clear();
+    disconnected = false;
+    for (Entry entry : currentEntries.values()) {
+      entry.nodes.release();
+    }
+  }
+
   private static int mapCapacity(int expectedSize) {
     if (expectedSize <= 0) {
       return 0;

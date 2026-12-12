@@ -4,11 +4,11 @@ import com.kevinherron.mtconnect.AgentSubscription;
 import com.kevinherron.mtconnect.MtConnectClient;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -30,12 +30,12 @@ import org.slf4j.LoggerFactory;
 public final class MtConnectBinding implements AutoCloseable {
   public static final String NAMESPACE_URI = "urn:mtconnect:instances";
   private final OpcUaServer server;
-  private final Map<String, Registration> agents = new HashMap<>();
+  private final Map<String, Registration> agents = new ConcurrentHashMap<>();
   private MtConnectNamespace namespace;
-  private InstanceSpace space;
+  private volatile InstanceSpace space;
   private CompanionModel model;
-  private NodeId root;
-  private boolean closed;
+  private volatile NodeId root;
+  private volatile boolean closed;
 
   public MtConnectBinding(OpcUaServer server) {
     this.server = Objects.requireNonNull(server);
@@ -57,11 +57,12 @@ public final class MtConnectBinding implements AutoCloseable {
       space.startup();
       model = new CompanionModel(space, namespace);
       var nodes = new Nodes(space, model);
-      root =
+      var rootId =
           nodes
               .folder(NodeIds.ObjectsFolder, "devices", nodes.local("MTConnectDevices"))
               .getNodeId();
       nodes.install(null);
+      root = rootId;
     } catch (RuntimeException | Error e) {
       try {
         close();
@@ -139,13 +140,19 @@ public final class MtConnectBinding implements AutoCloseable {
   }
 
   /** The current synchronization state, or STOPPED when the agent is absent. */
-  public synchronized ConnectionState connectionState(String id) {
+  public ConnectionState connectionState(String id) {
+    if (id == null) {
+      return ConnectionState.STOPPED;
+    }
     var registration = agents.get(id);
     return registration == null ? ConnectionState.STOPPED : registration.state();
   }
 
   /** Stop monitoring an agent and remove its instance nodes. */
   public synchronized void removeAgent(String id) {
+    if (id == null) {
+      return;
+    }
     var registration = agents.remove(id);
     if (registration != null) {
       registration.close();
@@ -162,9 +169,12 @@ public final class MtConnectBinding implements AutoCloseable {
    * Recheck exception-based value items after a host-side change, such as updated permissions.
    * Periodic items already read in the session context on their next scheduled sample.
    */
-  public synchronized void resampleZeroIntervalItems() {
-    ensureRunning();
-    space.resampleZeroIntervalItems();
+  public void resampleZeroIntervalItems() {
+    InstanceSpace current = space;
+    if (closed || current == null || root == null) {
+      throw new IllegalStateException("Binding is not running");
+    }
+    current.resampleZeroIntervalItems();
   }
 
   /**
@@ -220,14 +230,23 @@ public final class MtConnectBinding implements AutoCloseable {
     }
     closed = true;
 
-    var cleanup = new ArrayList<Runnable>();
-    agents.values().forEach(agent -> cleanup.add(agent::close));
+    var registered = List.copyOf(agents.values());
     agents.clear();
-    if (space != null) {
-      cleanup.add(space::shutdown);
+    var currentSpace = space;
+    var currentNamespace = namespace;
+    space = null;
+    namespace = null;
+    model = null;
+    root = null;
+
+    var cleanup = new ArrayList<Runnable>(registered.size() * 2 + 2);
+    registered.forEach(registration -> cleanup.add(registration::closeSubscription));
+    registered.forEach(registration -> cleanup.add(registration::closeMirrorForShutdown));
+    if (currentSpace != null) {
+      cleanup.add(currentSpace::shutdown);
     }
-    if (namespace != null) {
-      cleanup.add(namespace::detach);
+    if (currentNamespace != null) {
+      cleanup.add(currentNamespace::detach);
     }
 
     RuntimeException failure = null;
@@ -250,6 +269,14 @@ public final class MtConnectBinding implements AutoCloseable {
   private record Registration(AgentMirror agent, AgentSubscription subscription) {
     ConnectionState state() {
       return agent.state();
+    }
+
+    void closeSubscription() {
+      subscription.close();
+    }
+
+    void closeMirrorForShutdown() {
+      agent.closeForShutdown();
     }
 
     void close() {

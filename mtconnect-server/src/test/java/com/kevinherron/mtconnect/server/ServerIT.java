@@ -12,11 +12,14 @@ import com.kevinherron.mtconnect.server.ControlledAgent.Snapshot;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Predicate;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
@@ -296,6 +299,59 @@ class ServerIT {
           client.disconnect();
         }
       }
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void configuresServerLimitsBoundedExecutorAndSkipsUnchangedDerRewrite(@TempDir Path directory)
+      throws Exception {
+    int port = availablePort();
+    Files.writeString(
+        directory.resolve("server.conf"),
+        """
+        bind-port = %d
+        agents = [{id = offline, url = "http://127.0.0.1:1/"}]
+        """
+            .formatted(port));
+
+    Path der = directory.resolve("security/server.der");
+    byte[] originalBytes;
+    FileTime markerTime = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+    ThreadPoolExecutor executor;
+    try (var server = MtConnectServer.start(directory, System::getenv)) {
+      var config = server.opcUaServer().getConfig();
+      var limits = config.getLimits();
+      assertEquals(uint(1_000), limits.getMaxSubscriptions());
+      assertEquals(uint(100), limits.getMaxSubscriptionsPerSession());
+      assertEquals(uint(100_000), limits.getMaxMonitoredItems());
+      assertEquals(uint(25_000), limits.getMaxMonitoredItemsPerSession());
+      assertEquals(0.0, limits.getMinSupportedSampleRate());
+      assertEquals(10.0, limits.getMinPublishingInterval());
+      assertEquals(uint(100), limits.getMaxSessions());
+
+      executor = assertInstanceOf(ThreadPoolExecutor.class, config.getExecutor());
+      assertTrue(executor.allowsCoreThreadTimeOut());
+      assertInstanceOf(
+          ThreadPoolExecutor.CallerRunsPolicy.class, executor.getRejectedExecutionHandler());
+      assertInstanceOf(LinkedBlockingQueue.class, executor.getQueue());
+      assertEquals(4096, executor.getQueue().size() + executor.getQueue().remainingCapacity());
+
+      originalBytes = Files.readAllBytes(der);
+    }
+    assertTrue(executor.isShutdown());
+
+    // Restarting with an unchanged certificate must not rewrite server.der.
+    Files.setLastModifiedTime(der, markerTime);
+    try (var ignoredServer = MtConnectServer.start(directory, System::getenv)) {
+      assertEquals(markerTime, Files.getLastModifiedTime(der));
+      assertArrayEquals(originalBytes, Files.readAllBytes(der));
+    }
+
+    // A stale or modified server.der is overwritten with the active certificate bytes.
+    Files.writeString(der, "stale");
+    try (var ignoredServer = MtConnectServer.start(directory, System::getenv)) {
+      assertArrayEquals(originalBytes, Files.readAllBytes(der));
     }
   }
 

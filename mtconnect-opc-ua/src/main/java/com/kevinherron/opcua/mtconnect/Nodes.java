@@ -435,7 +435,7 @@ final class Nodes implements UaNodeContext {
     release();
   }
 
-  private void release() {
+  void release() {
     // Retained nodes still use this group as their node context.
     ids = Set.of();
     links = List.of();

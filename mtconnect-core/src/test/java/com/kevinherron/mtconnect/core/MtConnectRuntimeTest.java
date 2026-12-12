@@ -21,8 +21,13 @@ import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
@@ -257,6 +262,131 @@ class MtConnectRuntimeTest {
       }
       await(runtime.register(config), CONNECTED);
     }
+  }
+
+  @Test
+  void multipleAgentsLazilyShareOneHttpClient() throws Exception {
+    assertNull(runtime.httpClient());
+    server.startup().join();
+    runtime.bind(server);
+    runtime.start();
+    assertNull(runtime.httpClient());
+
+    Set<Thread> before = selectorManagerThreads();
+    try (var upstream = new Simulator(42)) {
+      var agents = new ArrayList<MtConnectRuntime.Agent>();
+      for (int i = 0; i < 10; i++) {
+        agents.add(runtime.register(upstream.config("agent-" + i)));
+      }
+      var shared = runtime.httpClient();
+      assertNotNull(shared);
+
+      for (var agent : agents) {
+        await(agent, CONNECTED);
+      }
+
+      Set<Thread> after = selectorManagerThreads();
+      long added = after.stream().filter(thread -> !before.contains(thread)).count();
+      assertTrue(
+          added <= 1,
+          "Expected at most one shared SelectorManager thread, saw " + added + " added");
+      assertSame(shared, runtime.httpClient());
+    }
+  }
+
+  @Test
+  void stateAndResamplingDoNotBlockDuringLifecycleMutations() throws Exception {
+    server.startup().join();
+    runtime.bind(server);
+    runtime.start();
+
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var blockingOptions =
+        new AgentOptions(
+            Optional.empty(),
+            node -> {
+              if ("agent/slow".equals(node.getNodeId().getIdentifier())) {
+                entered.countDown();
+                try {
+                  assertTrue(release.await(5, SECONDS));
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(e);
+                }
+              }
+            });
+
+    var executor = Executors.newSingleThreadExecutor();
+    try (var upstream = new Simulator(7)) {
+      var healthy = runtime.register(upstream.config("healthy"));
+      await(healthy, CONNECTED);
+
+      Future<MtConnectRuntime.Agent> registering =
+          executor.submit(
+              () -> runtime.register(upstream.config("slow"), Optional.empty(), blockingOptions));
+      assertTrue(entered.await(5, SECONDS), "Expected slow registration to hold runtime lock");
+
+      // Both state() and resampleZeroIntervalItems() must complete without waiting on register().
+      assertEquals(CONNECTED, healthy.state());
+      assertDoesNotThrow(runtime::resampleZeroIntervalItems);
+
+      release.countDown();
+      var slow = registering.get(5, SECONDS);
+      await(slow, CONNECTED);
+      assertEquals(CONNECTED, healthy.state());
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void closingOneAgentCancelsItsRequestWithoutDisruptingSiblingAgents() throws Exception {
+    server.startup().join();
+    runtime.bind(server);
+    runtime.start();
+
+    try (var upstream = new Simulator(15);
+        var socket = new ServerSocket()) {
+      socket.bind(new InetSocketAddress("127.0.0.1", 0));
+      socket.setSoTimeout(5000);
+
+      var healthy = runtime.register(upstream.config("healthy"));
+      await(healthy, CONNECTED);
+      assertEquals(15.0, position("healthy").getValue().value().value());
+
+      var hungUrl = URI.create("http://127.0.0.1:" + socket.getLocalPort());
+      var hung = runtime.register(new AgentConfiguration("hung", hungUrl));
+      try (var peer = socket.accept()) {
+        peer.setSoTimeout(5000);
+        var request = new BufferedReader(new InputStreamReader(peer.getInputStream(), UTF_8));
+        assertEquals("GET /probe HTTP/1.1", request.readLine());
+        String header;
+        do {
+          header = request.readLine();
+          assertNotNull(header, "Connection closed before the end of the request headers");
+        } while (!header.isEmpty());
+
+        hung.close();
+        assertEquals(-1, request.read(), "Expected cancellation before the 15 s request timeout");
+        assertEquals(STOPPED, hung.state());
+      }
+
+      // Sibling agent continues using the shared HttpClient without disruption.
+      assertEquals(CONNECTED, healthy.state());
+      upstream.position = null;
+      await(healthy, DISCONNECTED);
+      upstream.position = 33;
+      await(healthy, CONNECTED);
+      assertEquals(33.0, position("healthy").getValue().value().value());
+    }
+  }
+
+  private static Set<Thread> selectorManagerThreads() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(thread -> thread.getName().contains("SelectorManager"))
+        .collect(Collectors.toSet());
   }
 
   private NodeId id(String path) {

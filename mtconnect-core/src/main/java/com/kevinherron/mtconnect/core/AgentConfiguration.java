@@ -3,6 +3,7 @@ package com.kevinherron.mtconnect.core;
 import com.kevinherron.mtconnect.MtConnectClient;
 import com.kevinherron.mtconnect.MtConnectXml;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -77,6 +78,14 @@ public record AgentConfiguration(
 
   // Keep credentials out of configuration records, logs and exception messages.
   MtConnectClient createClient(Optional<String> authorization) {
+    return clientBuilder(authorization).build();
+  }
+
+  MtConnectClient createClient(Optional<String> authorization, HttpClient httpClient) {
+    return clientBuilder(authorization).httpClient(httpClient).build();
+  }
+
+  private MtConnectClient.Builder clientBuilder(Optional<String> authorization) {
     var builder = MtConnectClient.builder(url).timeout(timeout).maxDocumentBytes(maxDocumentBytes);
     authorization.ifPresent(
         value -> {
@@ -86,6 +95,6 @@ public record AgentConfiguration(
           }
           builder.header("Authorization", value);
         });
-    return builder.build();
+    return builder;
   }
 }

@@ -9,6 +9,7 @@ import com.kevinherron.mtconnect.MtConnectXml;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Optional;
@@ -93,6 +94,11 @@ class AgentConfigurationTest {
       var url = URI.create("http://127.0.0.1:" + socket.getLocalPort());
       var config = new AgentConfiguration("mill", url, SECOND, Duration.ofMillis(200), 4096);
       try (var client = config.createClient(Optional.empty())) {
+        assertThrows(HttpTimeoutException.class, client::probe);
+      }
+
+      var shared = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+      try (var client = config.createClient(Optional.empty(), shared)) {
         assertThrows(HttpTimeoutException.class, client::probe);
       }
     }

@@ -47,6 +47,14 @@ final class DeviceGraph {
     nodes.remove();
   }
 
+  void release() {
+    readingsByDevice.clear();
+    allReadings.clear();
+    assetReadings.clear();
+    lastNamespaces = null;
+    nodes.release();
+  }
+
   private void retireConditions() {
     for (int i = 0, size = allReadings.size(); i < size; i++) {
       allReadings.get(i).retireConditions();

@@ -9,6 +9,7 @@ import com.kevinherron.mtconnect.Streams;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -64,7 +65,9 @@ final class AgentMirror implements AgentListener, AutoCloseable {
               thread.setDaemon(true);
               return thread;
             });
-    inventory.scheduleWithFixedDelay(this::loadAssets, 30, 30, TimeUnit.SECONDS);
+    long initialDelayMs = ThreadLocalRandom.current().nextLong(30_000L, 45_000L);
+    inventory.scheduleWithFixedDelay(
+        this::loadAssets, initialDelayMs, 30_000L, TimeUnit.MILLISECONDS);
   }
 
   ConnectionState state() {
@@ -237,7 +240,23 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     assets.clear();
     if (graph != null) {
       graph.remove();
+      graph = null;
     }
     nodes.remove();
+    probe = null;
+  }
+
+  /** Stop background refresh and release in-memory state when the whole InstanceSpace closes. */
+  synchronized void closeForShutdown() {
+    closed = true;
+    state = ConnectionState.STOPPED;
+    inventory.shutdownNow();
+    assets.release();
+    if (graph != null) {
+      graph.release();
+      graph = null;
+    }
+    nodes.release();
+    probe = null;
   }
 }

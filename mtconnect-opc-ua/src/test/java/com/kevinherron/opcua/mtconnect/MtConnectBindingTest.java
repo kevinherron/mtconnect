@@ -4,11 +4,18 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.kevinherron.mtconnect.MtConnectClient;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
@@ -139,6 +146,7 @@ class MtConnectBindingTest {
   void resamplesOnlyLiveZeroIntervalItemsWhenHostAccessChanges() throws Exception {
     var server = runningServer();
     try (var binding = new MtConnectBinding(server)) {
+      assertThrows(IllegalStateException.class, binding::resampleZeroIntervalItems);
       binding.startup();
       var ns = server.getNamespaceTable().getIndex(MtConnectBinding.NAMESPACE_URI);
       var id = new NodeId(ns, "agent/offline/property/Connected");
@@ -155,9 +163,174 @@ class MtConnectBindingTest {
       binding.resampleZeroIntervalItems();
       assertTrue(samples.isEmpty());
       manager.onDataItemsDeleted(List.of(periodic));
+      binding.close();
+      assertThrows(IllegalStateException.class, binding::resampleZeroIntervalItems);
     } finally {
       server.shutdown().get();
     }
+  }
+
+  @Test
+  void fastCloseCleansUpServerReferencesAndStopsAgentWorkersWhileRemoveAgentIsScoped()
+      throws Exception {
+    var server = runningServer();
+    var http = startAgentServer();
+    var additionalParent = new NodeId(1, "Devices/Custom");
+    var options = new MtConnectBinding.AgentOptions(Optional.of(additionalParent), node -> {});
+    try (var eastClient =
+            MtConnectClient.builder(
+                    URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/"))
+                .build();
+        var westClient =
+            MtConnectClient.builder(
+                    URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/"))
+                .build()) {
+      var manager = server.getAddressSpaceManager();
+      var originalObjectsRefs = manager.getManagedReferences(NodeIds.ObjectsFolder);
+      var originalServerRefs = manager.getManagedReferences(NodeIds.Server);
+
+      NodeId eastDevice;
+      NodeId westDevice;
+      try (var binding = new MtConnectBinding(server)) {
+        binding.startup();
+        var ns = server.getNamespaceTable().getIndex(MtConnectBinding.NAMESPACE_URI);
+        assertNotNull(ns, MtConnectBinding.NAMESPACE_URI);
+        eastDevice = new NodeId(ns, "agent/east/device/machine");
+        westDevice = new NodeId(ns, "agent/west/device/machine");
+
+        binding.addAgent("east", eastClient, Duration.ofMillis(25), options);
+        binding.addAgent("west", westClient, Duration.ofMillis(25), options);
+
+        eventually(
+            () -> {
+              assertEquals(ConnectionState.CONNECTED, binding.connectionState("east"));
+              assertEquals(ConnectionState.CONNECTED, binding.connectionState("west"));
+              assertTrue(manager.getManagedNode(eastDevice).isPresent());
+              assertTrue(manager.getManagedNode(westDevice).isPresent());
+            });
+
+        assertTrue(hasLiveThread("mtconnect-assets-east"));
+        assertTrue(hasLiveThread("mtconnect-assets-west"));
+        assertTrue(
+            manager.getManagedReferences(NodeIds.Server).stream()
+                .anyMatch(ref -> ref.getTargetNodeId().equals(eastDevice.expanded())));
+        assertTrue(
+            manager.getManagedReferences(NodeIds.Server).stream()
+                .anyMatch(ref -> ref.getTargetNodeId().equals(westDevice.expanded())));
+
+        // removeAgent removes only east's subtree and stops only east's asset worker.
+        binding.removeAgent("east");
+        assertEquals(ConnectionState.STOPPED, binding.connectionState("east"));
+        assertEquals(ConnectionState.CONNECTED, binding.connectionState("west"));
+        assertTrue(manager.getManagedNode(eastDevice).isEmpty());
+        assertTrue(manager.getManagedNode(westDevice).isPresent());
+        assertTrue(
+            manager.getManagedReferences(NodeIds.Server).stream()
+                .noneMatch(ref -> ref.getTargetNodeId().equals(eastDevice.expanded())));
+        assertTrue(
+            manager.getManagedReferences(NodeIds.Server).stream()
+                .anyMatch(ref -> ref.getTargetNodeId().equals(westDevice.expanded())));
+        assertEquals(1, manager.getManagedReferences(additionalParent).size());
+        eventually(() -> assertFalse(hasLiveThread("mtconnect-assets-east")));
+        assertTrue(hasLiveThread("mtconnect-assets-west"));
+
+        // Closing the binding unregisters InstanceSpace cleanly and stops remaining agent workers.
+        binding.close();
+        assertEquals(ConnectionState.STOPPED, binding.connectionState("west"));
+        assertTrue(manager.getManagedNode(westDevice).isEmpty());
+        assertEquals(originalObjectsRefs, manager.getManagedReferences(NodeIds.ObjectsFolder));
+        assertEquals(originalServerRefs, manager.getManagedReferences(NodeIds.Server));
+        assertTrue(manager.getManagedReferences(additionalParent).isEmpty());
+        eventually(() -> assertFalse(hasLiveThread("mtconnect-assets-west")));
+      }
+    } finally {
+      http.stop(0);
+      server.shutdown().get();
+    }
+  }
+
+  private static HttpServer startAgentServer() throws IOException {
+    var probe =
+        """
+        <MTConnectDevices xmlns="urn:mtconnect.org:MTConnectDevices:2.5">
+          <Header instanceId="1" assetBufferSize="10"/>
+          <Devices><Device id="d" uuid="machine" name="Machine"><DataItems>
+            <DataItem id="x" type="POSITION" category="SAMPLE" units="MILLIMETER"/>
+          </DataItems></Device></Devices>
+        </MTConnectDevices>
+        """
+            .getBytes(StandardCharsets.UTF_8);
+    var current =
+        """
+        <MTConnectStreams xmlns="urn:mtconnect.org:MTConnectStreams:2.5">
+          <Header instanceId="1" firstSequence="1" lastSequence="1" nextSequence="2"/>
+          <Streams><DeviceStream uuid="machine"><ComponentStream componentId="d"><Samples>
+            <Position dataItemId="x" sequence="1" timestamp="2026-01-01T00:00:00Z">12.5</Position>
+          </Samples></ComponentStream></DeviceStream></Streams>
+        </MTConnectStreams>
+        """
+            .getBytes(StandardCharsets.UTF_8);
+    var sample =
+        """
+        <MTConnectStreams xmlns="urn:mtconnect.org:MTConnectStreams:2.5">
+          <Header instanceId="1" firstSequence="1" lastSequence="1" nextSequence="2"/>
+          <Streams/>
+        </MTConnectStreams>
+        """
+            .getBytes(StandardCharsets.UTF_8);
+    var assets =
+        """
+        <MTConnectAssets xmlns="urn:mtconnect.org:MTConnectAssets:2.5">
+          <Header instanceId="1" assetCount="1"/>
+          <Assets><RawMaterial assetId="bar-1" timestamp="2026-01-01T00:00:00Z"><Form>BAR</Form></RawMaterial></Assets>
+        </MTConnectAssets>
+        """
+            .getBytes(StandardCharsets.UTF_8);
+
+    var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    http.createContext(
+        "/",
+        exchange -> {
+          try (exchange) {
+            byte[] body =
+                switch (exchange.getRequestURI().getPath()) {
+                  case "/probe" -> probe;
+                  case "/current" -> current;
+                  case "/sample" -> sample;
+                  case "/assets" -> assets;
+                  default -> null;
+                };
+            if (body == null) {
+              exchange.sendResponseHeaders(404, -1);
+              return;
+            }
+            exchange.getResponseHeaders().set("Content-Type", "application/xml");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+          }
+        });
+    http.start();
+    return http;
+  }
+
+  private static boolean hasLiveThread(String name) {
+    return Thread.getAllStackTraces().keySet().stream()
+        .anyMatch(thread -> thread.isAlive() && name.equals(thread.getName()));
+  }
+
+  private static void eventually(Runnable check) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    AssertionError last = null;
+    while (System.nanoTime() < deadline) {
+      try {
+        check.run();
+        return;
+      } catch (AssertionError e) {
+        last = e;
+        Thread.sleep(20);
+      }
+    }
+    throw last != null ? last : new AssertionError("Timed out waiting for condition");
   }
 
   @Test

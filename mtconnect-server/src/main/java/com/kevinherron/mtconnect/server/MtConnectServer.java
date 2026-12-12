@@ -1,6 +1,7 @@
 package com.kevinherron.mtconnect.server;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import com.kevinherron.mtconnect.core.MtConnectRuntime;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding.AgentOptions;
@@ -15,11 +16,17 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
@@ -27,6 +34,7 @@ import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.BuildInfo;
@@ -41,8 +49,31 @@ public final class MtConnectServer implements AutoCloseable {
   private static final Logger logger = LoggerFactory.getLogger(MtConnectServer.class);
   private static final String PRODUCT_URI = "https://github.com/kevinherron/mtconnect";
   private static final String NAME = "MTConnect OPC UA Server";
+  private static final OpcUaServerConfigLimits SERVER_LIMITS =
+      new OpcUaServerConfigLimits() {
+        @Override
+        public UInteger getMaxSubscriptions() {
+          return uint(1_000);
+        }
+
+        @Override
+        public UInteger getMaxSubscriptionsPerSession() {
+          return uint(100);
+        }
+
+        @Override
+        public UInteger getMaxMonitoredItems() {
+          return uint(100_000);
+        }
+
+        @Override
+        public UInteger getMaxMonitoredItemsPerSession() {
+          return uint(25_000);
+        }
+      };
 
   private final Deque<AutoCloseable> resources = new ArrayDeque<>();
+  private OpcUaServer opcUaServer;
 
   private MtConnectServer() {}
 
@@ -110,7 +141,8 @@ public final class MtConnectServer implements AutoCloseable {
 
   private void startup(Path directory, ServerConfiguration config, Function<String, String> secrets)
       throws Exception {
-    if (config.policies().contains(SecurityPolicy.Aes256_Sha256_RsaPss)) {
+    if (config.policies().contains(SecurityPolicy.Aes256_Sha256_RsaPss)
+        && Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
       Security.addProvider(new BouncyCastleProvider());
     }
     if (config.policies().contains(SecurityPolicy.None)) {
@@ -163,6 +195,10 @@ public final class MtConnectServer implements AutoCloseable {
     trust.initialize();
     var identity = ServerIdentity.load(security, store, trust, config.hostnames());
 
+    var executor = createServerExecutor();
+    // Pushed before server shutdown so LIFO cleanup stops the executor after Milo finishes.
+    resources.push(() -> shutdownExecutor(executor));
+
     var serverConfig =
         OpcUaServerConfig.builder()
             .setApplicationName(LocalizedText.english(NAME))
@@ -179,14 +215,55 @@ public final class MtConnectServer implements AutoCloseable {
             .setCertificateManager(identity.manager())
             .setIdentityValidator(users)
             .setEndpoints(endpoints(config, identity))
+            .setExecutor(executor)
+            .setLimits(SERVER_LIMITS)
             .build();
 
     var server =
         new OpcUaServer(
             serverConfig,
             profile -> new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()));
+    opcUaServer = server;
     resources.push(() -> server.shutdown().get());
     return server;
+  }
+
+  OpcUaServer opcUaServer() {
+    return opcUaServer;
+  }
+
+  private static ExecutorService createServerExecutor() {
+    int cpus = Runtime.getRuntime().availableProcessors();
+    int core = Math.max(4, cpus);
+    int max = Math.max(16, cpus * 4);
+    var nextThread = new AtomicInteger(1);
+    var executor =
+        new ThreadPoolExecutor(
+            core,
+            max,
+            60L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(4096),
+            task -> {
+              var thread = new Thread(task, "mtconnect-opcua-" + nextThread.getAndIncrement());
+              thread.setDaemon(true);
+              return thread;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());
+    executor.allowCoreThreadTimeOut(true);
+    return executor;
+  }
+
+  private static void shutdownExecutor(ExecutorService executor) {
+    executor.shutdown();
+    try {
+      if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+        executor.shutdownNow();
+      }
+    } catch (InterruptedException e) {
+      executor.shutdownNow();
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static IdentityValidator createValidator(
