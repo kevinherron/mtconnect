@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MTConnectStreams xmlns="urn:mtconnect.org:MTConnectStreams:2.7" xmlns:m="urn:mtconnect.org:MTConnectStreams:2.7" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:mtconnect.org:MTConnectStreams:2.7 /schemas/MTConnectStreams_2.7.xsd">
+  <Header instanceId="17970178347853005" version="2.7.0.0" sender="ef2c606e38ea" bufferSize="4096" firstSequence="1" lastSequence="229" nextSequence="230" deviceModelChangeTime="2026-12-11T19:37:15.0338300Z" creationTime="2026-12-11T19:40:03.7100627Z" />
+  <Streams>
+    <DeviceStream name="Robot" uuid="34496410-b157-4314-b589-be5b061594d0">
+      <ComponentStream component="Device" componentId="d1" name="Robot" uuid="34496410-b157-4314-b589-be5b061594d0">
+        <Events>
+          <Availability dataItemId="avail" sequence="28" timestamp="2026-12-11T19:37:15.0551590Z">AVAILABLE</Availability>
+          <AssetChanged dataItemId="d1_assetChanged" name="assetChanged" sequence="13" timestamp="2026-12-11T19:37:15.0340765Z">UNAVAILABLE</AssetChanged>
+          <AssetRemoved dataItemId="d1_assetRemoved" name="assetRemoved" sequence="14" timestamp="2026-12-11T19:37:15.0340765Z">UNAVAILABLE</AssetRemoved>
+          <AssetCountDataSet dataItemId="d1_assetCount" name="assetCount" sequence="15" timestamp="2026-12-11T19:37:15.0340765Z" count="0">UNAVAILABLE</AssetCountDataSet>
+        </Events>
+      </ComponentStream>
+      <ComponentStream component="Rotary" componentId="a" name="A">
+        <Samples>
+          <Angle dataItemId="angle" subType="ACTUAL" sequence="227" timestamp="2026-12-11T19:40:03.2541420Z">0</Angle>
+          <Load dataItemId="load" sequence="228" timestamp="2026-12-11T19:40:03.2541420Z">70</Load>
+        </Samples>
+      </ComponentStream>
+      <ComponentStream component="Controller" componentId="controller" name="Motion">
+        <Events>
+          <Execution dataItemId="execution" sequence="229" timestamp="2026-12-11T19:40:03.2541420Z">ACTIVE</Execution>
+          <Program dataItemId="program" sequence="29" timestamp="2026-12-11T19:37:15.0551590Z">pick.nc</Program>
+        </Events>
+        <Condition>
+          <Normal dataItemId="system" type="SYSTEM" sequence="33" timestamp="2026-12-11T19:37:15.0551590Z" />
+        </Condition>
+      </ComponentStream>
+    </DeviceStream>
+  </Streams>
+</MTConnectStreams>

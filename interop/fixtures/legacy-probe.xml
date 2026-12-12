@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MTConnectDevices xmlns:m="urn:mtconnect.org:MTConnectDevices:1.3" xmlns="urn:mtconnect.org:MTConnectDevices:1.3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:x="urn:example.org:PumpDevices:1.0" xsi:schemaLocation="urn:mtconnect.org:MTConnectDevices:1.3 http://www.mtconnect.org/schemas/MTConnectDevices_1.3.xsd">
+  <Header creationTime="2026-12-11T19:40:03Z" sender="9e36bd19b21d" instanceId="1797017834" version="1.3.0.17" assetBufferSize="1024" assetCount="0" bufferSize="4096"/>
+  <Devices>
+    <Device id="d1" name="Wash" uuid="Wash-12">
+      <Description manufacturer="Example" serialNumber="12">Parts washer</Description>
+      <DataItems>
+        <DataItem category="EVENT" id="avail" type="AVAILABILITY"/>
+        <DataItem category="EVENT" id="d1_asset_chg" type="ASSET_CHANGED"/>
+        <DataItem category="EVENT" id="d1_asset_rem" type="ASSET_REMOVED"/>
+      </DataItems>
+      <Components>
+        <Systems id="systems">
+          <Components>
+            <x:Pump id="pump" name="Main">
+              <DataItems>
+                <DataItem category="SAMPLE" id="temp" nativeUnits="CELSIUS" type="TEMPERATURE" units="CELSIUS"/>
+                <DataItem category="SAMPLE" id="speed" nativeUnits="REVOLUTION/MINUTE" type="x:PUMP_SPEED" units="REVOLUTION/MINUTE"/>
+                <DataItem category="CONDITION" id="system" type="SYSTEM"/>
+              </DataItems>
+            </x:Pump>
+          </Components>
+        </Systems>
+      </Components>
+    </Device>
+  </Devices>
+</MTConnectDevices>

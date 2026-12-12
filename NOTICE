@@ -8,7 +8,8 @@ Test data and specification sources
 
 The MTConnect 2.0 XML fixtures in mtconnect-client/src/test/resources
 record responses from the public demo agent at https://demo.mtconnect.org/
-in April 2025.
+in April 2025. The files in interop/fixtures record local C++ and .NET
+agent responses for the project's synthetic washer and robot.
 
 MTConnect is a trademark of the Association for Manufacturing Technology.
 https://model.mtconnect.org/

@@ -1,0 +1,19 @@
+devices: devices
+defaultVersion: 2.7
+observationBufferSize: 4096
+assetBufferSize: 64
+modules:
+  - http-server:
+      port: 5000
+      indentOutput: true
+      documentFormat: xml
+      accept:
+        text/xml: xml
+        application/xml: xml
+  - shdr-adapter:
+      deviceKey: Robot
+      hostname: adapter
+      port: 7878
+      heartbeat: 1000
+      reconnectInterval: 1000
+      connectionTimeout: 2000

@@ -205,6 +205,27 @@ against the current buffer, and use explicit `sample` windows. Never advance a c
 using the number of observations returned. Filtered requests can legitimately skip
 sequences. Instance and sequence values use `BigInteger` to preserve unsigned values.
 
+### Read a filtered stream
+
+For a filtered multipart feed, pull each document yourself. This fragment
+assumes `client` is connected to the [legacy washer](../interop/README.md#test-three-live-agents)
+at `http://127.0.0.1:15002/`. The mill does not serve multipart responses.
+
+```java
+Query query = Query.empty().device("Wash").interval(Duration.ofMillis(200))
+    .heartbeat(Duration.ofSeconds(5));
+try (ResponseStream stream = client.streamSample(query)) {
+  Streams part = stream.read();
+  System.out.println(part.header().nextSequence());
+}
+```
+
+The caller owns reconnection for this lower-level API. One thread reads a stream.
+Another thread can close it to cancel a pending read. Local tests exercise
+`multipart/mixed` and `multipart/x-mixed-replace`, quoted boundaries, fragmented
+headers and UTF-8, chunked responses and close-delimited HTTP bodies. Each MIME
+part must declare its byte length as required by Part 1 §5.1.3.1.
+
 ## Data model
 
 `MtConnectXml.parse(InputStream)` decodes any of the four document kinds, including
@@ -326,4 +347,6 @@ outside this XML consumer.
 [Parser tests](../mtconnect-client/src/test/java/com/kevinherron/mtconnect/MtConnectXmlTest.java)
 exercise common synthetic devices, streams and errors with namespace versions
 1.0–1.8 and 2.0–2.8, and assets starting at 1.2. The 3.0 case tests how
-the parser handles a hypothetical future namespace.
+the parser handles a hypothetical future namespace. The [local agents](../interop/README.md) serve XML
+1.3, 2.3 and 2.7. These tests cover common document structures and selected
+operations.

@@ -10,7 +10,9 @@ Try the [Java example](docs/client.md) with the included Python mill.
 ## Compatibility
 
 The client preserves namespace-qualified vendor data. [Parser tests](docs/client.md#native-specification-coverage)
-exercise common XML structures from MTConnect 1.0 through 2.8.
+exercise common XML structures from MTConnect 1.0 through 2.8. The
+[interop lab](interop/README.md#test-three-live-agents) exercises selected
+operations against C++ and .NET agents serving XML 1.3, 2.3 and 2.7.
 
 ## Build and test
 
@@ -19,6 +21,7 @@ From the repository root, review [.mise.toml](.mise.toml), then run
 
 ```sh
 mise exec -- mvn -B -ntp clean verify
+mise exec -- java -cp mtconnect-client/target/classes interop/VerifyAgents.java --offline
 ```
 
 To install just the Java library and its parent POM in your local Maven
@@ -28,6 +31,7 @@ The library coordinates are `com.kevinherron.mtconnect:mtconnect-client:1.0-SNAP
 ## Contributing
 
 Format Java with `mise exec -- mvn spotless:apply`.
+See the [interoperability guide](interop/README.md) for local agent tests.
 
 ## License
 

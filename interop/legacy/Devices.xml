@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MTConnectDevices xmlns="urn:mtconnect.org:MTConnectDevices:1.3"
+                  xmlns:x="urn:example.org:PumpDevices:1.0">
+  <Header creationTime="2016-03-25T17:20:23Z" sender="example" instanceId="1"
+          bufferSize="4096" version="1.3.0.17"/>
+  <Devices>
+    <Device id="d1" name="Wash" uuid="Wash-12">
+      <Description manufacturer="Example" serialNumber="12">Parts washer</Description>
+      <DataItems>
+        <DataItem id="avail" category="EVENT" type="AVAILABILITY"/>
+      </DataItems>
+      <Components>
+        <Systems id="systems">
+          <Components>
+            <x:Pump id="pump" name="Main">
+              <DataItems>
+                <DataItem id="temp" category="SAMPLE" type="TEMPERATURE" units="CELSIUS"/>
+                <DataItem id="speed" category="SAMPLE" type="x:PUMP_SPEED" units="REVOLUTION/MINUTE"/>
+                <DataItem id="system" category="CONDITION" type="SYSTEM"/>
+              </DataItems>
+            </x:Pump>
+          </Components>
+        </Systems>
+      </Components>
+    </Device>
+  </Devices>
+</MTConnectDevices>

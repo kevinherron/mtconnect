@@ -1,0 +1,25 @@
+<Device id="d1" name="Robot" uuid="34496410-b157-4314-b589-be5b061594d0">
+  <Description manufacturer="Example" model="Picker" serialNumber="71">Pick and place</Description>
+  <DataItems>
+    <DataItem id="avail" category="EVENT" type="AVAILABILITY"/>
+  </DataItems>
+  <Components>
+    <Axes id="axes" name="Arm">
+      <Components>
+        <Rotary id="a" name="A">
+          <DataItems>
+            <DataItem id="angle" category="SAMPLE" type="ANGLE" subType="ACTUAL" units="DEGREE"/>
+            <DataItem id="load" category="SAMPLE" type="LOAD" units="PERCENT"/>
+          </DataItems>
+        </Rotary>
+      </Components>
+    </Axes>
+    <Controller id="controller" name="Motion">
+      <DataItems>
+        <DataItem id="execution" category="EVENT" type="EXECUTION"/>
+        <DataItem id="program" category="EVENT" type="PROGRAM"/>
+        <DataItem id="system" category="CONDITION" type="SYSTEM"/>
+      </DataItems>
+    </Controller>
+  </Components>
+</Device>

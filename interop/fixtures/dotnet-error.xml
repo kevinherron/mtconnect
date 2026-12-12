@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MTConnectError xmlns="urn:mtconnect.org:MTConnectError:2.7" xmlns:m="urn:mtconnect.org:MTConnectError:2.7" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:mtconnect.org:MTConnectStreams:2.7 /schemas/MTConnectStreams_2.7.xsd">
+  <Header instanceId="17970178347853005" version="2.7.0.0" sender="ef2c606e38ea" bufferSize="0" assetBufferSize="64" assetCount="0" deviceModelChangeTime="" creationTime="2026-12-11T19:40:03.7060693Z" />
+  <Errors>
+    <Error errorCode="NO_DEVICE">The Request could not be interpreted. The Device "Missing" was Not Found</Error>
+  </Errors>
+</MTConnectError>

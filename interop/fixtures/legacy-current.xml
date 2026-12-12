@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MTConnectStreams xmlns:m="urn:mtconnect.org:MTConnectStreams:1.3" xmlns="urn:mtconnect.org:MTConnectStreams:1.3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:x="urn:example.org:PumpStreams:1.0" xsi:schemaLocation="urn:mtconnect.org:MTConnectStreams:1.3 http://www.mtconnect.org/schemas/MTConnectStreams_1.3.xsd">
+  <Header creationTime="2026-12-11T19:40:03Z" sender="9e36bd19b21d" instanceId="1797017834" version="1.3.0.17" bufferSize="4096" nextSequence="679" firstSequence="1" lastSequence="678"/>
+  <Streams>
+    <DeviceStream name="Wash" uuid="Wash-12">
+      <ComponentStream component="Device" name="Wash" componentId="d1">
+        <Events>
+          <Availability dataItemId="avail" timestamp="2026-12-11T19:40:02.830301Z" sequence="675">AVAILABLE</Availability>
+          <AssetChanged dataItemId="d1_asset_chg" timestamp="2026-12-11T19:37:14.628363Z" sequence="2" assetType="">UNAVAILABLE</AssetChanged>
+          <AssetRemoved dataItemId="d1_asset_rem" timestamp="2026-12-11T19:37:14.628363Z" sequence="3" assetType="">UNAVAILABLE</AssetRemoved>
+        </Events>
+      </ComponentStream>
+      <ComponentStream component="Pump" name="Main" componentId="pump">
+        <Samples>
+          <x:PumpSpeed dataItemId="speed" timestamp="2026-12-11T19:40:02.830301Z" sequence="677">1315</x:PumpSpeed>
+          <Temperature dataItemId="temp" timestamp="2026-12-11T19:40:02.830301Z" sequence="676">58</Temperature>
+        </Samples>
+        <Condition>
+          <Fault dataItemId="system" timestamp="2026-12-11T19:40:02.830301Z" sequence="678" nativeCode="P01" nativeSeverity="2" qualifier="HIGH" type="SYSTEM">Overtemperature</Fault>
+        </Condition>
+      </ComponentStream>
+    </DeviceStream>
+  </Streams>
+</MTConnectStreams>
