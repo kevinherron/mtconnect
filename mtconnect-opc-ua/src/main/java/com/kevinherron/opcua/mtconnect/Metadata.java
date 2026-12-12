@@ -8,29 +8,49 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalQueries;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Function;
-import javax.xml.namespace.QName;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
-import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 
 /** Instance declarations from OPC 30070-1 §9. Non-model properties use the instance namespace. */
 record Metadata(Nodes nodes, UaNode owner) {
+  private static final String[] CALIBRATION_DATES = {"CalibrationDate", "NextCalibrationDate"};
+  private static final String[] CONSTRAINT_BOUNDS = {"Minimum", "Maximum", "Nominal"};
+
   // Within a standard declaration only a child in its own namespace supplies metadata.
   // A vendor may legally reuse names like Filters, Minimum or SensorConfiguration.
   static List<XmlElement> elements(XmlElement parent, String name) {
-    var qualified = new QName(parent.name().getNamespaceURI(), name);
-    return parent.children().stream().filter(e -> e.name().equals(qualified)).toList();
+    String parentNs = parent.name().getNamespaceURI();
+    List<XmlElement> children = parent.children();
+    List<XmlElement> matches = null;
+    for (int i = 0, size = children.size(); i < size; i++) {
+      XmlElement child = children.get(i);
+      if (child.localName().equals(name) && child.name().getNamespaceURI().equals(parentNs)) {
+        if (matches == null) {
+          matches = new ArrayList<>();
+        }
+        matches.add(child);
+      }
+    }
+    return matches == null ? List.of() : matches;
   }
 
-  private static Optional<XmlElement> element(XmlElement parent, String name) {
-    return elements(parent, name).stream().findFirst();
+  private static XmlElement element(XmlElement parent, String name) {
+    String parentNs = parent.name().getNamespaceURI();
+    List<XmlElement> children = parent.children();
+    for (int i = 0, size = children.size(); i < size; i++) {
+      XmlElement child = children.get(i);
+      if (child.localName().equals(name) && child.name().getNamespaceURI().equals(parentNs)) {
+        return child;
+      }
+    }
+    return null;
   }
 
   private void property(String name, NodeId type, Object value) {
@@ -116,21 +136,27 @@ record Metadata(Nodes nodes, UaNode owner) {
   }
 
   private void configuration(XmlElement configuration) {
-    var sensor = element(configuration, "SensorConfiguration");
+    XmlElement sensor = element(configuration, "SensorConfiguration");
     NodeId type =
-        sensor.isPresent()
+        sensor != null
             ? nodes.model.id("MTSensorConfigurationType")
             : nodes.model.resolve("ConfigurationType", "MTConfigurationType", null);
     var config = child("Configuration", type);
     config.extension("Xml", configuration.toXml());
-    sensor.ifPresent(config::sensorConfiguration);
+    if (sensor != null) {
+      config.sensorConfiguration(sensor);
+    }
   }
 
   private void sensorConfiguration(XmlElement xml) {
     // The spelling in the published declaration is intentional here.
-    string("FirwareVersion", element(xml, "FirmwareVersion").map(XmlElement::text).orElse(""));
+    XmlElement firmware = element(xml, "FirmwareVersion");
+    string("FirwareVersion", firmware == null ? "" : firmware.text());
     calibration(xml);
-    element(xml, "Channels").ifPresent(this::channels);
+    XmlElement channels = element(xml, "Channels");
+    if (channels != null) {
+      channels(channels);
+    }
   }
 
   private void channels(XmlElement channels) {
@@ -153,7 +179,10 @@ record Metadata(Nodes nodes, UaNode owner) {
       var metadata = new Metadata(nodes, node);
       metadata.number("Number", NodeIds.Int32, number, Integer::valueOf);
       metadata.string("Name", channel.attribute("name"));
-      element(channel, "Description").ifPresent(d -> metadata.string("MTDescription", d.text()));
+      XmlElement description = element(channel, "Description");
+      if (description != null) {
+        metadata.string("MTDescription", description.text());
+      }
       metadata.calibration(channel);
     }
   }
@@ -173,17 +202,19 @@ record Metadata(Nodes nodes, UaNode owner) {
   }
 
   private void calibration(XmlElement xml) {
-    element(xml, "CalibrationInitials").ifPresent(c -> string("CalibrationInitials", c.text()));
-    for (String name : List.of("CalibrationDate", "NextCalibrationDate")) {
-      element(xml, name)
-          .ifPresent(
-              c -> {
-                try {
-                  property(name, NodeIds.UtcTime, new DateTime(calibrationTime(c.text())));
-                } catch (java.time.DateTimeException e) {
-                  extension("Raw" + name, c.text());
-                }
-              });
+    XmlElement initials = element(xml, "CalibrationInitials");
+    if (initials != null) {
+      string("CalibrationInitials", initials.text());
+    }
+    for (String name : CALIBRATION_DATES) {
+      XmlElement date = element(xml, name);
+      if (date != null) {
+        try {
+          property(name, NodeIds.UtcTime, new DateTime(calibrationTime(date.text())));
+        } catch (java.time.DateTimeException e) {
+          extension("Raw" + name, date.text());
+        }
+      }
     }
   }
 
@@ -211,22 +242,25 @@ record Metadata(Nodes nodes, UaNode owner) {
     string("Units", item.units());
     string("NativeUnits", xml.attribute("nativeUnits"));
     item.source().ifPresent(source -> string("SourceData", source.text()));
-    element(xml, "InitialValue")
-        .ifPresent(v -> number("InitialValue", NodeIds.Double, v.text(), Double::valueOf));
-    element(xml, "ResetTrigger")
-        .ifPresent(v -> enumeration("ResetTrigger", "MTResetTriggerType", v.text().strip()));
-    element(xml, "Filters")
-        .ifPresent(
-            filters -> {
-              for (var filter : elements(filters, "Filter")) {
-                if ("MINIMUM_DELTA".equals(filter.attribute("type"))) {
-                  number("MinimumDeltaFilter", NodeIds.Float, filter.text(), Float::valueOf);
-                }
-                if ("PERIOD".equals(filter.attribute("type"))) {
-                  number("PeriodFilter", NodeIds.Float, filter.text(), Float::valueOf);
-                }
-              }
-            });
+    XmlElement initialValue = element(xml, "InitialValue");
+    if (initialValue != null) {
+      number("InitialValue", NodeIds.Double, initialValue.text(), Double::valueOf);
+    }
+    XmlElement resetTrigger = element(xml, "ResetTrigger");
+    if (resetTrigger != null) {
+      enumeration("ResetTrigger", "MTResetTriggerType", resetTrigger.text().strip());
+    }
+    XmlElement filters = element(xml, "Filters");
+    if (filters != null) {
+      for (var filter : elements(filters, "Filter")) {
+        String filterType = filter.attribute("type");
+        if ("MINIMUM_DELTA".equals(filterType)) {
+          number("MinimumDeltaFilter", NodeIds.Float, filter.text(), Float::valueOf);
+        } else if ("PERIOD".equals(filterType)) {
+          number("PeriodFilter", NodeIds.Float, filter.text(), Float::valueOf);
+        }
+      }
+    }
 
     if ("SAMPLE".equals(item.category())) {
       String unit =
@@ -234,9 +268,7 @@ record Metadata(Nodes nodes, UaNode owner) {
               item.units(), "PATH_POSITION".equals(item.type()) ? "MILLIMETER_3D" : "");
       nodes.property(
           owner,
-          vector(item)
-              ? nodes.model.name("EngineeringUnits")
-              : new QualifiedName(0, "EngineeringUnits"),
+          vector(item) ? nodes.model.name("EngineeringUnits") : Nodes.ENGINEERING_UNITS,
           NodeIds.EUInformation,
           EngineeringUnits.of(unit));
     }
@@ -252,25 +284,33 @@ record Metadata(Nodes nodes, UaNode owner) {
 
   private void constraints(DataItem item, XmlElement xml) {
     var constraints = child("Constraints", nodes.model.id("MTConstraintType"));
-    for (String key : List.of("Minimum", "Maximum", "Nominal")) {
-      element(xml, key)
-          .ifPresent(n -> constraints.number(key, NodeIds.Float, n.text(), Float::valueOf));
+    XmlElement min = null;
+    XmlElement max = null;
+    for (String key : CONSTRAINT_BOUNDS) {
+      XmlElement bound = element(xml, key);
+      if (bound != null) {
+        constraints.number(key, NodeIds.Float, bound.text(), Float::valueOf);
+        if ("Minimum".equals(key)) {
+          min = bound;
+        } else if ("Maximum".equals(key)) {
+          max = bound;
+        }
+      }
     }
     var values = elements(xml, "Value");
     if (!values.isEmpty()) {
-      constraints.property(
-          "Values", NodeIds.String, values.stream().map(XmlElement::text).toArray(String[]::new));
+      String[] texts = new String[values.size()];
+      for (int i = 0; i < texts.length; i++) {
+        texts[i] = values.get(i).text();
+      }
+      constraints.property("Values", NodeIds.String, texts);
     }
-    if ("SAMPLE".equals(item.category()) && !vector(item)) {
-      var min = element(xml, "Minimum");
-      var max = element(xml, "Maximum");
-      if (min.isPresent() && max.isPresent()) {
-        try {
-          var range = new Range(Double.valueOf(min.get().text()), Double.valueOf(max.get().text()));
-          nodes.property(owner, new QualifiedName(0, "EURange"), NodeIds.Range, range);
-        } catch (NumberFormatException ignored) {
-          // Both raw constraints are still available in Declaration.
-        }
+    if ("SAMPLE".equals(item.category()) && !vector(item) && min != null && max != null) {
+      try {
+        var range = new Range(Double.valueOf(min.text()), Double.valueOf(max.text()));
+        nodes.property(owner, Nodes.EU_RANGE, NodeIds.Range, range);
+      } catch (NumberFormatException ignored) {
+        // Both raw constraints are still available in Declaration.
       }
     }
   }

@@ -419,6 +419,71 @@ class FollowerTest {
     }
   }
 
+  @Test
+  void verifyWindowHandlesUInt64BoundariesAroundLongMaxAndMaxUInt64() throws IOException {
+    BigInteger longMax = BigInteger.valueOf(Long.MAX_VALUE);
+    BigInteger longMaxMinus2 = longMax.subtract(BigInteger.TWO);
+    BigInteger longMaxMinus1 = longMax.subtract(BigInteger.ONE);
+    BigInteger twoTo63 = longMax.add(BigInteger.ONE);
+    BigInteger maxUInt64 = new BigInteger("18446744073709551615");
+    BigInteger maxMinus1 = maxUInt64.subtract(BigInteger.ONE);
+    BigInteger maxMinus2 = maxUInt64.subtract(BigInteger.TWO);
+
+    // Fast path right up to Long.MAX_VALUE.
+    Streams upToLongMax =
+        decodeStreams(
+            longMaxMinus2, longMaxMinus1, longMax, obsXml(longMaxMinus2) + obsXml(longMaxMinus1));
+    assertDoesNotThrow(() -> Follower.verifyWindow(longMaxMinus2, upToLongMax));
+
+    // Crossing Long.MAX_VALUE -> 2^63 falls back to BigInteger cleanly.
+    Streams crossing =
+        decodeStreams(longMaxMinus1, longMax, twoTo63, obsXml(longMaxMinus1) + obsXml(longMax));
+    assertDoesNotThrow(() -> Follower.verifyWindow(longMaxMinus1, crossing));
+
+    // Near 2^64 - 1.
+    Streams nearMax =
+        decodeStreams(maxMinus2, maxMinus1, maxUInt64, obsXml(maxMinus2) + obsXml(maxMinus1));
+    assertDoesNotThrow(() -> Follower.verifyWindow(maxMinus2, nearMax));
+
+    // Heartbeat at Long.MAX_VALUE and at 2^64 - 1.
+    Streams heartbeatLongMax = decodeStreams(longMaxMinus1, longMaxMinus1, longMax, "");
+    assertDoesNotThrow(() -> Follower.verifyWindow(longMax, heartbeatLongMax));
+    Streams heartbeatMax = decodeStreams(maxMinus1, maxMinus1, maxUInt64, "");
+    assertDoesNotThrow(() -> Follower.verifyWindow(maxUInt64, heartbeatMax));
+
+    // Exceeds buffer end at Long.MAX_VALUE fast path.
+    Streams exceedsBuffer = decodeStreams(longMaxMinus2, longMaxMinus2, longMax, "");
+    assertThrows(ContinuityException.class, () -> Follower.verifyWindow(longMax, exceedsBuffer));
+
+    // Sequence mismatch crossing into 64-bit unsigned.
+    Streams badSeq = decodeStreams(BigInteger.ONE, maxUInt64, BigInteger.TWO, obsXml(maxUInt64));
+    assertThrows(ContinuityException.class, () -> Follower.verifyWindow(BigInteger.ONE, badSeq));
+
+    // Gap near 2^64 - 1.
+    Streams gapNearMax =
+        decodeStreams(maxMinus2, maxMinus1, maxUInt64, obsXml(maxMinus2) + obsXml(maxUInt64));
+    assertThrows(ContinuityException.class, () -> Follower.verifyWindow(maxMinus2, gapNearMax));
+  }
+
+  private static Streams decodeStreams(
+      BigInteger first, BigInteger last, BigInteger next, String samples) throws IOException {
+    String xml =
+        """
+        <MTConnectStreams>
+          <Header instanceId="1" bufferSize="8" firstSequence="%s" lastSequence="%s" nextSequence="%s"/>
+          <Streams><DeviceStream uuid="u"><ComponentStream componentId="d">
+            <Samples>%s</Samples>
+          </ComponentStream></DeviceStream></Streams>
+        </MTConnectStreams>"""
+            .formatted(first, last, next, samples);
+    return (Streams) decode(xml);
+  }
+
+  private static String obsXml(BigInteger sequence) {
+    return "<Position dataItemId=\"x\" sequence=\"%s\" timestamp=\"%s\">1</Position>"
+        .formatted(sequence, TIME);
+  }
+
   private static final class Recorder implements AgentListener {
     private final LinkedBlockingQueue<Object> events = new LinkedBlockingQueue<>();
 

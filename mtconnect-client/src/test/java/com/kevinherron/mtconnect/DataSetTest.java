@@ -4,6 +4,7 @@ import static com.kevinherron.mtconnect.Fixtures.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +12,7 @@ class DataSetTest {
   @Test
   void insertRemoveResetAndUnavailable() throws IOException {
     var data = new DataSet();
+    assertSame(data.entries(), data.entries());
     data.apply(dataSet("<Entry key='x'>10</Entry><Entry key='y'>20</Entry>"), true);
     data.apply(
         dataSet("<Entry key='x' removed='true'/><VariableEntry key='z'>30</VariableEntry>"), false);
@@ -22,6 +24,49 @@ class DataSetTest {
     assertEquals(Set.of("a"), data.entries().keySet());
     data.apply(dataSet("UNAVAILABLE"), false);
     assertTrue(data.entries().isEmpty());
+  }
+
+  @Test
+  void singleEntryFastPathHandlesUpdateRemovalResetAndLimit() throws IOException {
+    var data = new DataSet(2);
+    data.apply(dataSet("<Entry key='a'>1</Entry>"), false);
+    data.apply(dataSet("<Entry key='b'>2</Entry>"), false);
+    // Updating an existing key at capacity succeeds.
+    data.apply(dataSet("<Entry key='a'>10</Entry>"), false);
+    assertEquals("10", data.entries().get("a").value());
+    // Adding a third key fails atomically without modifying existing state.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> data.apply(dataSet("<Entry key='c'>3</Entry>"), false));
+    assertEquals(List.of("a", "b"), List.copyOf(data.entries().keySet()));
+    // Removing an absent key is a no-op; removing an existing key frees space.
+    data.apply(dataSet("<Entry key='missing' removed='true'/>"), false);
+    assertEquals(2, data.entries().size());
+    data.apply(dataSet("<Entry key='a' removed='true'/>"), false);
+    assertEquals(List.of("b"), List.copyOf(data.entries().keySet()));
+    // Empty delta preserves state; empty reset clears state.
+    data.apply(dataSet(""), false);
+    assertEquals(List.of("b"), List.copyOf(data.entries().keySet()));
+    data.apply(observation("VariableDataSet", "resetTriggered='MANUAL'", ""), false);
+    assertTrue(data.entries().isEmpty());
+    // Single-entry table cell validation rejects blank cell key.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            data.apply(
+                observation("WorkOffsetTable", "", "<Entry key='1'><Cell key=' '>5</Cell></Entry>"),
+                false));
+    assertTrue(data.entries().isEmpty());
+  }
+
+  @Test
+  void multiEntryUpdatePreservesOrderAndCountsRemovalsAtomically() throws IOException {
+    var data = new DataSet(2);
+    data.apply(dataSet("<Entry key='a'>1</Entry><Entry key='b'>2</Entry>"), true);
+    // Remove one and add one in the same observation at maxEntries=2.
+    data.apply(dataSet("<Entry key='a' removed='true'/><Entry key='c'>3</Entry>"), false);
+    assertEquals(List.of("b", "c"), List.copyOf(data.entries().keySet()));
+    assertEquals("3", data.entries().get("c").value());
   }
 
   @Test

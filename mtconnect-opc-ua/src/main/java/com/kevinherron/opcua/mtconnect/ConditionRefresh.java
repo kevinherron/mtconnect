@@ -1,42 +1,48 @@
 package com.kevinherron.opcua.mtconnect;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
-
+import com.kevinherron.opcua.mtconnect.model.types.MTSeverityDataType;
+import com.kevinherron.opcua.mtconnect.model.types.QualifierDataType;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.items.EventItem;
 import org.eclipse.milo.opcua.sdk.server.methods.AbstractMethodInvocationHandler.InvocationContext;
 import org.eclipse.milo.opcua.sdk.server.methods.MethodInvocationHandler;
-import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionType;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
-import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 
 /** Session-scoped Part 9 refresh for hosts that delegate their entire condition store to us. */
 final class ConditionRefresh implements AutoCloseable {
   private final OpcUaServer server;
-  private final Map<NodeId, Notification> retained = new HashMap<>();
+  private final EventNodes eventNodes;
+  private final Map<NodeId, Notification> retained = new ConcurrentHashMap<>();
   private final Set<Subscription> refreshing = ConcurrentHashMap.newKeySet();
   private final Map<UaMethodNode, MethodInvocationHandler> previous = new HashMap<>();
   private final Map<UaMethodNode, MethodInvocationHandler> installed = new HashMap<>();
+  private volatile boolean installedFlag;
 
-  ConditionRefresh(OpcUaServer server) {
+  ConditionRefresh(OpcUaServer server, EventNodes eventNodes) {
     this.server = server;
+    this.eventNodes = eventNodes;
+  }
+
+  boolean isInstalled() {
+    return installedFlag;
   }
 
   synchronized void install() {
@@ -69,6 +75,7 @@ final class ConditionRefresh implements AutoCloseable {
           previous.put(method, method.getInvocationHandler());
           method.setInvocationHandler(handler);
         });
+    installedFlag = true;
   }
 
   private UaMethodNode method(NodeId id) {
@@ -77,6 +84,7 @@ final class ConditionRefresh implements AutoCloseable {
 
   @Override
   public synchronized void close() {
+    installedFlag = false;
     installed.forEach(
         (method, handler) -> {
           if (method.getInvocationHandler() == handler) {
@@ -86,6 +94,26 @@ final class ConditionRefresh implements AutoCloseable {
     retained.clear();
     installed.clear();
     previous.clear();
+  }
+
+  void retain(Notification notification) {
+    if (!installedFlag) {
+      return;
+    }
+    retained.put(notification.id(), notification);
+    if (!installedFlag) {
+      retained.remove(notification.id(), notification);
+    }
+  }
+
+  void remove(NodeId id) {
+    if (installedFlag) {
+      retained.remove(id);
+    }
+  }
+
+  Notification retained(NodeId id) {
+    return retained.get(id);
   }
 
   private void refresh(InvocationContext context, UInteger id, UInteger target) throws UaException {
@@ -117,78 +145,62 @@ final class ConditionRefresh implements AutoCloseable {
     }
   }
 
-  private synchronized void replay(List<EventItem> items) throws UaException {
+  void replay(List<EventItem> items) {
     for (EventItem item : items) {
       if (!item.isSamplingEnabled()) {
         continue;
       }
       var source = item.getReadValueId().getNodeId();
-      marker(item, NodeIds.RefreshStartEventType, "RefreshStart");
+      boolean serverWide = NodeIds.Server.equals(source);
+      item.onEvent(eventNodes.refreshStartEvent());
       try {
-        for (var event : retained.values()) {
-          if ((NodeIds.Server.equals(source) || event.ancestors.contains(source))
-              && event.allowed(item)) {
-            send(event, item::onEvent);
+        for (var notification : retained.values()) {
+          if ((serverWide || notification.ancestors().contains(source))
+              && notification.allowed(item)) {
+            item.onEvent(eventNodes.conditionEvent(notification));
           }
         }
       } finally {
-        marker(item, NodeIds.RefreshEndEventType, "RefreshEnd");
+        item.onEvent(eventNodes.refreshEndEvent());
       }
     }
   }
 
-  private void marker(EventItem item, NodeId type, String name) throws UaException {
-    var now = DateTime.now();
-    var marker =
-        new Notification(
-            new NodeId(1, UUID.randomUUID()),
-            type,
-            List.of(),
-            MtConnectBinding.AgentOptions.DEFAULT,
-            event -> {
-              event.setEventId(NonceUtil.generateNonce(16));
-              event.setSourceNode(NodeIds.Server);
-              event.setSourceName("Server");
-              event.setTime(now);
-              event.setReceiveTime(now);
-              event.setMessage(LocalizedText.english(name));
-              event.setSeverity(ushort(0));
-            });
-    send(marker, item::onEvent);
-  }
-
-  // Cache the field initializer rather than a live node graph. Replays keep the
-  // original event ID and timestamps. Never publish a replay to other subscriptions.
+  /**
+   * Flat immutable condition snapshot retained for Part 9 refresh replays. Replays keep the
+   * original event ID, source and timestamps without pinning probe or stream object graphs.
+   */
   record Notification(
       NodeId id,
-      NodeId type,
-      List<NodeId> ancestors,
-      MtConnectBinding.AgentOptions options,
-      Consumer<BaseEventTypeNode> initialize) {
+      NodeId eventTypeId,
+      ByteString eventId,
+      NodeId sourceNode,
+      String sourceName,
+      DateTime time,
+      DateTime receiveTime,
+      LocalizedText message,
+      UShort severity,
+      String conditionName,
+      NodeId conditionClassId,
+      LocalizedText conditionClassName,
+      NodeId[] conditionSubClassId,
+      LocalizedText[] conditionSubClassName,
+      boolean retain,
+      boolean enabled,
+      StatusCode quality,
+      UShort lastSeverity,
+      String clientUserId,
+      String dataItemId,
+      String mtTypeName,
+      String mtSubTypeName,
+      MTSeverityDataType mtSeverity,
+      String nativeCode,
+      String nativeSeverity,
+      QualifierDataType qualifier,
+      Set<NodeId> ancestors,
+      MtConnectBinding.AgentOptions options) {
     boolean allowed(EventItem item) {
       return options.allowEvents().test(Optional.ofNullable(item.getSession()));
-    }
-  }
-
-  synchronized void publish(
-      Notification notification, boolean retain, Consumer<BaseEventTypeNode> target)
-      throws UaException {
-    if (retain && !installed.isEmpty()) {
-      retained.put(notification.id, notification);
-    } else {
-      retained.remove(notification.id);
-    }
-    send(notification, target);
-  }
-
-  private void send(Notification notification, Consumer<BaseEventTypeNode> target)
-      throws UaException {
-    var event = server.getEventFactory().createEvent(notification.id, notification.type);
-    try {
-      notification.initialize.accept(event);
-      target.accept(event);
-    } finally {
-      event.delete();
     }
   }
 }

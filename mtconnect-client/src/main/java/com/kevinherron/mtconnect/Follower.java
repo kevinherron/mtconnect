@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 
 final class Follower implements AgentSubscription {
@@ -174,7 +175,7 @@ final class Follower implements AgentSubscription {
 
     boolean legacyRefresh =
         header.deviceModelChangeTime() == null && System.nanoTime() - lastProbe >= probeNanos;
-    if (legacyRefresh || sample.observations().stream().anyMatch(Follower::reportsModelChange)) {
+    if (legacyRefresh || hasModelChange(sample.observations())) {
       var fresh = client.probe();
       checkModel(model.header(), fresh.header());
       if (!model.devices().equals(fresh.devices())) {
@@ -190,6 +191,15 @@ final class Follower implements AgentSubscription {
     return header;
   }
 
+  private static boolean hasModelChange(List<Observation> observations) {
+    for (int i = 0; i < observations.size(); i++) {
+      if (reportsModelChange(observations.get(i))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static boolean reportsModelChange(Observation observation) {
     return switch (observation.type()) {
       case "DeviceAdded", "DeviceChanged", "DeviceRemoved" ->
@@ -199,8 +209,16 @@ final class Follower implements AgentSubscription {
   }
 
   private static boolean outOfRange(AgentException e) {
-    return e.errors() != null
-        && e.errors().errors().stream().anyMatch(p -> "OUT_OF_RANGE".equals(p.code()));
+    if (e.errors() == null) {
+      return false;
+    }
+    List<Errors.Problem> problems = e.errors().errors();
+    for (int i = 0; i < problems.size(); i++) {
+      if ("OUT_OF_RANGE".equals(problems.get(i).code())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void checkModel(Header old, Header fresh) throws ContinuityException {
@@ -235,15 +253,46 @@ final class Follower implements AgentSubscription {
   }
 
   // Follow requests are never filtered. Sequence gaps in an arbitrary XPath selection are legal.
-  private static void verifyWindow(BigInteger from, Streams sample) throws ContinuityException {
+  static void verifyWindow(BigInteger from, Streams sample) throws ContinuityException {
     Header header = sample.header();
     if (header.firstSequence() != null && from.compareTo(header.firstSequence()) < 0) {
       throw new ContinuityException(
           "Buffer overrun at " + from + ", firstSequence=" + header.firstSequence());
     }
 
+    List<Observation> observations = sample.observations();
+    int count = observations.size();
+    if (from.bitLength() <= 63) {
+      long start = from.longValue();
+      if (start <= Long.MAX_VALUE - count) {
+        long expected = start;
+        for (int i = 0; i < count; i++) {
+          BigInteger seq = observations.get(i).sequence();
+          if (seq.bitLength() > 63 || seq.longValue() != expected) {
+            throw new ContinuityException("Expected sequence " + expected + ", got " + seq);
+          }
+          expected++;
+        }
+
+        BigInteger next = header.nextSequence();
+        if (next.bitLength() > 63 || next.longValue() != expected) {
+          throw new ContinuityException("Expected nextSequence " + expected + ", got " + next);
+        }
+
+        BigInteger last = header.lastSequence();
+        if (last != null && last.bitLength() <= 63) {
+          long lastVal = last.longValue();
+          if (lastVal < Long.MAX_VALUE && expected > lastVal + 1) {
+            throw new ContinuityException("nextSequence exceeds buffer end");
+          }
+        }
+        return;
+      }
+    }
+
     BigInteger expected = from;
-    for (Observation observation : sample.observations()) {
+    for (int i = 0; i < count; i++) {
+      Observation observation = observations.get(i);
       if (!observation.sequence().equals(expected)) {
         throw new ContinuityException(
             "Expected sequence " + expected + ", got " + observation.sequence());

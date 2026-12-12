@@ -5,10 +5,16 @@ import com.kevinherron.opcua.mtconnect.ConnectionState;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding.AgentOptions;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding.MonitoredItems;
-import java.util.LinkedHashMap;
+import java.net.http.HttpClient;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,12 +27,15 @@ import org.slf4j.LoggerFactory;
 public final class MtConnectRuntime implements AutoCloseable {
   private static final Logger logger = LoggerFactory.getLogger(MtConnectRuntime.class);
 
-  private final Map<String, Agent> agents = new LinkedHashMap<>();
+  private final Map<String, Agent> agents = new ConcurrentHashMap<>();
   private OpcUaServer server;
   private MtConnectBinding binding;
+  private volatile MtConnectBinding runningBinding;
   private MonitoredItems retained;
+  private HttpClient httpClient;
+  private ExecutorService httpExecutor;
   private boolean running;
-  private boolean closed;
+  private volatile boolean closed;
 
   /**
    * Install the namespaces once per server. When the host supplies a replacement, retire the old
@@ -45,6 +54,7 @@ public final class MtConnectRuntime implements AutoCloseable {
       }
       var previous = binding;
       binding = null;
+      runningBinding = null;
       this.server = null;
       running = false;
       previous.close();
@@ -83,6 +93,7 @@ public final class MtConnectRuntime implements AutoCloseable {
         logger.error("Unable to start MTConnect agent {}", agent.config.id(), failure);
       }
     }
+    runningBinding = binding;
     if (retained != null) {
       binding.restoreMonitoredItems(retained);
       retained = null;
@@ -90,9 +101,14 @@ public final class MtConnectRuntime implements AutoCloseable {
   }
 
   /** Recheck zero-interval values after a host-side change that does not update the nodes. */
-  public synchronized void resampleZeroIntervalItems() {
-    if (running && !closed) {
-      binding.resampleZeroIntervalItems();
+  public void resampleZeroIntervalItems() {
+    MtConnectBinding current = runningBinding;
+    if (current != null) {
+      try {
+        current.resampleZeroIntervalItems();
+      } catch (IllegalStateException ignored) {
+        // The binding closed or was replaced concurrently.
+      }
     }
   }
 
@@ -108,12 +124,14 @@ public final class MtConnectRuntime implements AutoCloseable {
   public synchronized Agent register(
       AgentConfiguration config, Optional<String> authorization, AgentOptions options) {
     checkOpen();
+    Objects.requireNonNull(config);
+    Objects.requireNonNull(authorization);
     Objects.requireNonNull(options);
     if (agents.containsKey(config.id())) {
       throw new IllegalArgumentException("Duplicate agent ID: " + config.id());
     }
 
-    var agent = new Agent(config, config.createClient(authorization), options);
+    var agent = new Agent(config, config.createClient(authorization, sharedHttpClient()), options);
     try {
       if (running) {
         agent.start();
@@ -121,9 +139,44 @@ public final class MtConnectRuntime implements AutoCloseable {
       agents.put(config.id(), agent);
       return agent;
     } catch (RuntimeException | Error failure) {
+      agent.closed = true;
       agent.client.close();
       throw failure;
     }
+  }
+
+  synchronized HttpClient httpClient() {
+    return httpClient;
+  }
+
+  private HttpClient sharedHttpClient() {
+    if (httpClient == null) {
+      int maxThreads = Math.max(8, Runtime.getRuntime().availableProcessors() * 2);
+      var nextThread = new AtomicInteger(1);
+      var executor =
+          new ThreadPoolExecutor(
+              maxThreads,
+              maxThreads,
+              60L,
+              TimeUnit.SECONDS,
+              new LinkedBlockingQueue<>(),
+              task -> {
+                var thread = new Thread(task, "mtconnect-http-" + nextThread.getAndIncrement());
+                thread.setDaemon(true);
+                return thread;
+              });
+      executor.allowCoreThreadTimeOut(true);
+      try {
+        // Leave connectTimeout unset so each agent's per-request timeout governs connect and read.
+        httpClient =
+            HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).executor(executor).build();
+        httpExecutor = executor;
+      } catch (RuntimeException | Error failure) {
+        executor.shutdownNow();
+        throw failure;
+      }
+    }
+    return httpClient;
   }
 
   private void checkOpen() {
@@ -138,6 +191,9 @@ public final class MtConnectRuntime implements AutoCloseable {
       return;
     }
     closed = true;
+    running = false;
+    runningBinding = null;
+    agents.values().forEach(agent -> agent.closed = true);
     try {
       if (binding != null) {
         binding.close();
@@ -148,6 +204,11 @@ public final class MtConnectRuntime implements AutoCloseable {
       binding = null;
       server = null;
       retained = null;
+      if (httpExecutor != null) {
+        httpExecutor.shutdown();
+        httpExecutor = null;
+      }
+      httpClient = null;
     }
   }
 
@@ -156,6 +217,7 @@ public final class MtConnectRuntime implements AutoCloseable {
     private final AgentConfiguration config;
     private final MtConnectClient client;
     private final AgentOptions options;
+    private volatile boolean closed;
 
     private Agent(AgentConfiguration config, MtConnectClient client, AgentOptions options) {
       this.config = config;
@@ -171,18 +233,23 @@ public final class MtConnectRuntime implements AutoCloseable {
 
     /** Current observation reader state. Asset refresh has separate diagnostics. */
     public ConnectionState state() {
-      synchronized (MtConnectRuntime.this) {
-        if (agents.get(config.id()) != this) {
-          return ConnectionState.STOPPED;
-        }
-        return running ? binding.connectionState(config.id()) : ConnectionState.CONNECTING;
+      if (closed || MtConnectRuntime.this.closed || agents.get(config.id()) != this) {
+        return ConnectionState.STOPPED;
       }
+      MtConnectBinding current = runningBinding;
+      if (current != null) {
+        return current.connectionState(config.id());
+      }
+      return closed || MtConnectRuntime.this.closed || agents.get(config.id()) != this
+          ? ConnectionState.STOPPED
+          : ConnectionState.CONNECTING;
     }
 
     @Override
     public void close() {
       synchronized (MtConnectRuntime.this) {
         if (agents.remove(config.id(), this)) {
+          closed = true;
           try {
             if (running) {
               binding.removeAgent(config.id());

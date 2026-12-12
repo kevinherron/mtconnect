@@ -221,9 +221,18 @@ class MtConnectModuleHookTest {
     when(item.getSamplingInterval()).thenReturn(0.0);
     when(item.getTimestampsToReturn()).thenReturn(TimestampsToReturn.Both);
     when(item.isSamplingEnabled()).thenReturn(true);
-    manager.onDataItemsCreated(List.of(item));
+
+    var periodic = mock(DataItem.class);
+    when(periodic.getSession()).thenReturn(anonymous);
+    when(periodic.getReadValueId())
+        .thenReturn(new ReadValueId(schema, AttributeId.Value.uid(), null, null));
+    when(periodic.getSamplingInterval()).thenReturn(25.0);
+    when(periodic.getTimestampsToReturn()).thenReturn(TimestampsToReturn.Both);
+    when(periodic.isSamplingEnabled()).thenReturn(true);
+    manager.onDataItemsCreated(List.of(item, periodic));
 
     node.setValue(new DataValue(new Variant("2.0")));
+    verify(periodic, timeout(1000)).setValue(argThat(v -> "2.0".equals(v.value().value())));
     var shared =
         new AccessControlConfig(
             List.of(
@@ -241,17 +250,25 @@ class MtConnectModuleHookTest {
       long expected = readable ? StatusCode.GOOD.value() : StatusCodes.Bad_UserAccessDenied;
 
       // A static item must reflect an edit even if it receives no new MTConnect reading.
-      clearInvocations(item);
+      clearInvocations(item, periodic);
       check.run();
       verify(item).setValue(argThat(value -> value.statusCode().value() == expected));
-      clearInvocations(item);
+      verify(periodic, timeout(1000))
+          .setValue(argThat(value -> value.statusCode().value() == expected));
+      clearInvocations(item, periodic);
       check.run();
       verify(item, never()).setValue(any());
 
       // A local write also consults the current permissions.
-      clearInvocations(item);
+      clearInvocations(item, periodic);
       node.setValue(new DataValue(new Variant("2.8")));
       verify(item).setValue(argThat(value -> value.statusCode().value() == expected));
+      verify(periodic, timeout(1000))
+          .setValue(argThat(value -> value.statusCode().value() == expected));
+
+      var rolePermsFirst = filters.getAttribute(anonymous, node, AttributeId.RolePermissions);
+      var rolePermsSecond = filters.getAttribute(anonymous, node, AttributeId.RolePermissions);
+      assertSame(rolePermsFirst, rolePermsSecond);
 
       var read = (DataValue) filters.getAttribute(anonymous, node, AttributeId.Value);
       assertEquals(expected, read.statusCode().value());
@@ -260,7 +277,7 @@ class MtConnectModuleHookTest {
       assertEquals(readable, permissions.allowEvents(Optional.empty()));
       assertReadPermissions(server); // Mill A has explicit Operator permissions.
     }
-    manager.onDataItemsDeleted(List.of(item));
+    manager.onDataItemsDeleted(List.of(item, periodic));
   }
 
   @Test

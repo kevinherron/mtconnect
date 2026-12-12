@@ -1,24 +1,31 @@
 package com.kevinherron.opcua.mtconnect;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
-
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumValueType;
 
 /** Index the actual loaded model. In particular several classes share one enumeration. */
 final class CompanionModel {
+  record EnumProperties(DataValue enumStrings, DataValue enumValues) {}
+
   final AssetModel assets;
   private final InstanceSpace instances;
   private final MtConnectNamespace namespace;
@@ -26,7 +33,11 @@ final class CompanionModel {
   // allocated by repeated probe changes, independently of the per-document limit.
   private static final int MAX_VENDOR_NAMESPACES = 1024;
   private static final int MAX_EXTENSION_TYPES = 16384;
-  private final Map<String, UShort> vendors = new HashMap<>();
+  private final Map<String, UShort> vendors = new ConcurrentHashMap<>();
+  private final Map<String, UShort> assetNamespaceIndexes = new ConcurrentHashMap<>();
+  private final Map<String, QualifiedName> names = new ConcurrentHashMap<>();
+  private final Map<String, NodeId> extensionIds = new ConcurrentHashMap<>();
+  private final Map<NodeId, EnumProperties> enumProperties = new ConcurrentHashMap<>();
   private int assetNamespaces;
   private int extensions;
   private final Map<String, NodeId> ids = new HashMap<>();
@@ -88,33 +99,59 @@ final class CompanionModel {
         .orElseThrow();
   }
 
-  synchronized UShort vendorIndex(String uri) {
-    return vendors.computeIfAbsent(
-        uri,
-        key -> {
-          if (vendors.size() >= MAX_VENDOR_NAMESPACES) {
-            throw new IllegalArgumentException("Vendor namespace limit exceeded");
-          }
-          return instances.getNodeContext().getNamespaceTable().add(key);
-        });
-  }
-
-  // Arbitrary embedded documents must not exhaust the namespace budget for device models.
-  synchronized UShort assetIndex(String uri) {
-    var table = instances.getNodeContext().getNamespaceTable();
-    UShort existing = table.getIndex(uri);
+  UShort vendorIndex(String uri) {
+    UShort existing = vendors.get(uri);
     if (existing != null) {
       return existing;
     }
-    if (assetNamespaces >= 256 || uri.length() > 512) {
-      return null;
+    synchronized (this) {
+      existing = vendors.get(uri);
+      if (existing != null) {
+        return existing;
+      }
+      if (vendors.size() >= MAX_VENDOR_NAMESPACES) {
+        throw new IllegalArgumentException("Vendor namespace limit exceeded");
+      }
+      UShort index = instances.getNodeContext().getNamespaceTable().add(uri);
+      vendors.put(uri, index);
+      return index;
     }
-    assetNamespaces++;
-    return table.add(uri);
+  }
+
+  // Arbitrary embedded documents must not exhaust the namespace budget for device models.
+  UShort assetIndex(String uri) {
+    UShort cached = assetNamespaceIndexes.get(uri);
+    if (cached != null) {
+      return cached;
+    }
+    synchronized (this) {
+      cached = assetNamespaceIndexes.get(uri);
+      if (cached != null) {
+        return cached;
+      }
+      var table = instances.getNodeContext().getNamespaceTable();
+      UShort existing = table.getIndex(uri);
+      if (existing != null) {
+        assetNamespaceIndexes.put(uri, existing);
+        return existing;
+      }
+      if (assetNamespaces >= 256 || uri.length() > 512) {
+        return null;
+      }
+      assetNamespaces++;
+      UShort index = table.add(uri);
+      assetNamespaceIndexes.put(uri, index);
+      return index;
+    }
   }
 
   QualifiedName name(String text) {
-    return new QualifiedName(namespace.getNamespaceIndex(), text);
+    QualifiedName cached = names.get(text);
+    if (cached != null) {
+      return cached;
+    }
+    return names.computeIfAbsent(
+        text, key -> new QualifiedName(namespace.getNamespaceIndex(), key));
   }
 
   NodeId id(String name) {
@@ -125,9 +162,43 @@ final class CompanionModel {
     return enumerations.getOrDefault(id, Map.of());
   }
 
+  EnumProperties enumProperties(NodeId id) {
+    EnumProperties cached = enumProperties.get(id);
+    if (cached != null) {
+      return cached;
+    }
+    return enumProperties.computeIfAbsent(id, this::buildEnumProperties);
+  }
+
+  private EnumProperties buildEnumProperties(NodeId id) {
+    Map<String, Integer> vocabulary = enumeration(id);
+    if (vocabulary.isEmpty()) {
+      throw new NoSuchElementException("Missing enumeration for " + id);
+    }
+    int max = Integer.MIN_VALUE;
+    for (int value : vocabulary.values()) {
+      if (value > max) {
+        max = value;
+      }
+    }
+    LocalizedText[] labels = new LocalizedText[max + 1];
+    Arrays.fill(labels, LocalizedText.NULL_VALUE);
+    EnumValueType[] values = new EnumValueType[vocabulary.size()];
+    int i = 0;
+    for (var entry : vocabulary.entrySet()) {
+      LocalizedText label = LocalizedText.english(entry.getKey());
+      int index = entry.getValue();
+      labels[index] = label;
+      values[i++] = new EnumValueType((long) index, label, LocalizedText.NULL_VALUE);
+    }
+    return new EnumProperties(
+        new DataValue(new Variant(labels)), new DataValue(new Variant(values)));
+  }
+
   boolean isA(NodeId type, String ancestor) {
+    NodeId ancestorId = id(ancestor);
     for (var parent = type; parent != null; parent = parents.get(parent)) {
-      if (parent.equals(id(ancestor))) {
+      if (parent.equals(ancestorId)) {
         return true;
       }
     }
@@ -137,37 +208,49 @@ final class CompanionModel {
   /**
    * A vendor class must never borrow the identifier of a standard class with the same local name.
    */
-  synchronized NodeId resolve(String name, String base, String vendor) {
-    if (vendor == null
-        && ids.containsKey(name)
-        && isA(ids.get(name), base)
-        && !ids.get(name).equals(id(base))) {
-      return id(name);
+  NodeId resolve(String name, String base, String vendor) {
+    if (vendor == null) {
+      NodeId standard = ids.get(name);
+      if (standard != null && !standard.equals(id(base)) && isA(standard, base)) {
+        return standard;
+      }
     }
 
     String key =
         base + "/" + Nodes.segment(Objects.toString(vendor, "")) + "/" + Nodes.segment(name);
-    var id = new NodeId(instances.getNamespaceIndex(), "type/" + key);
-    var manager = instances.getNodeManager();
-    if (!manager.containsNode(id)) {
-      if (extensions >= MAX_EXTENSION_TYPES) {
-        throw new IllegalArgumentException("Extension type limit exceeded");
-      }
-      var ns = vendor == null ? instances.getNamespaceIndex() : vendorIndex(vendor);
-      var node =
-          new UaObjectTypeNode(
-              instances.getNodeContext(),
-              id,
-              new QualifiedName(ns, name),
-              LocalizedText.english(name),
-              LocalizedText.NULL_VALUE,
-              uint(0),
-              uint(0),
-              false);
-      manager.addNode(node);
-      extensions++;
-      node.addReference(new Reference(id, NodeIds.HasSubtype, id(base).expanded(), false));
+    NodeId existing = extensionIds.get(key);
+    if (existing != null) {
+      return existing;
     }
-    return id;
+
+    synchronized (this) {
+      existing = extensionIds.get(key);
+      if (existing != null) {
+        return existing;
+      }
+      var id = new NodeId(instances.getNamespaceIndex(), "type/" + key);
+      var manager = instances.getNodeManager();
+      if (!manager.containsNode(id)) {
+        if (extensions >= MAX_EXTENSION_TYPES) {
+          throw new IllegalArgumentException("Extension type limit exceeded");
+        }
+        var ns = vendor == null ? instances.getNamespaceIndex() : vendorIndex(vendor);
+        var node =
+            new UaObjectTypeNode(
+                instances.getNodeContext(),
+                id,
+                new QualifiedName(ns, name),
+                LocalizedText.english(name),
+                LocalizedText.NULL_VALUE,
+                UInteger.MIN,
+                UInteger.MIN,
+                false);
+        manager.addNode(node);
+        extensions++;
+        node.addReference(new Reference(id, NodeIds.HasSubtype, id(base).expanded(), false));
+      }
+      extensionIds.put(key, id);
+      return id;
+    }
   }
 }

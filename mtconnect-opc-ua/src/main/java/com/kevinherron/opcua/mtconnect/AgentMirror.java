@@ -7,7 +7,9 @@ import com.kevinherron.mtconnect.Devices;
 import com.kevinherron.mtconnect.MtConnectClient;
 import com.kevinherron.mtconnect.Streams;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -30,9 +32,10 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   private DeviceGraph graph;
   private final AssetInventory assets;
   private Devices probe;
-  private boolean closed;
+  private volatile boolean closed;
+  private boolean disconnectedNotified;
   private volatile ConnectionState state = ConnectionState.CONNECTING;
-  private long generation;
+  private volatile long generation;
 
   AgentMirror(
       InstanceSpace space,
@@ -62,7 +65,9 @@ final class AgentMirror implements AgentListener, AutoCloseable {
               thread.setDaemon(true);
               return thread;
             });
-    inventory.scheduleWithFixedDelay(this::loadAssets, 30, 30, TimeUnit.SECONDS);
+    long initialDelayMs = ThreadLocalRandom.current().nextLong(30_000L, 45_000L);
+    inventory.scheduleWithFixedDelay(
+        this::loadAssets, initialDelayMs, 30_000L, TimeUnit.MILLISECONDS);
   }
 
   ConnectionState state() {
@@ -86,6 +91,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
       if (changed
           || assetsDisabled
           || !probe.header().instanceId().equals(devices.header().instanceId())) {
+        disconnectedNotified = false;
         assets.clear();
         if (assetsDisabled) {
           status.inventoryUpdated(0);
@@ -111,6 +117,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     }
     status.synchronizedWith(probe);
     state = ConnectionState.CONNECTED;
+    disconnectedNotified = false;
     graph.resolveAssetTypes(assets);
     requestAssets();
   }
@@ -120,17 +127,17 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     if (closed) {
       return;
     }
-    apply(sample, false);
-    if (sample.observations().stream().anyMatch(o -> o.assetId() != null)) {
+    if (apply(sample, false)) {
       graph.resolveAssetTypes(assets);
       requestAssets();
     }
   }
 
-  private void apply(Streams streams, boolean snapshot) throws IOException {
+  private boolean apply(Streams streams, boolean snapshot) throws IOException {
     try {
-      graph.apply(streams, snapshot);
+      boolean sawAsset = graph.apply(streams, snapshot);
       status.received(streams);
+      return sawAsset;
     } catch (RuntimeException e) {
       throw new IOException("Unable to apply observations for " + id, e);
     }
@@ -141,17 +148,21 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     if (closed) {
       return;
     }
-    if (state != ConnectionState.DISCONNECTED) {
+    boolean transitioning = state != ConnectionState.DISCONNECTED;
+    if (transitioning) {
       logger.warn("MTConnect agent {} disconnected: {}", id, summary(failure));
     }
     logger.debug("Synchronization failure for {}", id, failure);
     generation++;
     state = ConnectionState.DISCONNECTED;
-    status.disconnected();
-    if (graph != null) {
-      graph.disconnected();
+    if (transitioning || !disconnectedNotified) {
+      disconnectedNotified = true;
+      status.disconnected();
+      if (graph != null) {
+        graph.disconnected();
+      }
+      assets.disconnected();
     }
-    assets.disconnected();
   }
 
   // Keep multi-line agent responses and potentially very large XML errors out of warnings.
@@ -176,11 +187,13 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   private void loadAssets() {
     long expected;
     int count;
+    BigInteger instanceId;
     synchronized (this) {
       if (closed || state != ConnectionState.CONNECTED) {
         return;
       }
       expected = generation;
+      instanceId = probe.header().instanceId();
       Long size = probe.header().assetBufferSize();
       if (size != null && size == 0) {
         return;
@@ -190,12 +203,16 @@ final class AgentMirror implements AgentListener, AutoCloseable {
 
     try {
       var response = client.assets(count);
+      if (closed || generation != expected) {
+        return;
+      }
+      if (!response.header().instanceId().equals(instanceId)) {
+        throw new IOException("Asset inventory belongs to a different agent instance");
+      }
+      var prepared = assets.prepare(response, count);
       synchronized (this) {
         if (!closed && generation == expected) {
-          if (!response.header().instanceId().equals(probe.header().instanceId())) {
-            throw new IOException("Asset inventory belongs to a different agent instance");
-          }
-          assets.update(response, count);
+          assets.commit(prepared);
           status.inventoryUpdated(assets.size());
           graph.resolveAssetTypes(assets);
         }
@@ -223,7 +240,23 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     assets.clear();
     if (graph != null) {
       graph.remove();
+      graph = null;
     }
     nodes.remove();
+    probe = null;
+  }
+
+  /** Stop background refresh and release in-memory state when the whole InstanceSpace closes. */
+  synchronized void closeForShutdown() {
+    closed = true;
+    state = ConnectionState.STOPPED;
+    inventory.shutdownNow();
+    assets.release();
+    if (graph != null) {
+      graph.release();
+      graph = null;
+    }
+    nodes.release();
+    probe = null;
   }
 }

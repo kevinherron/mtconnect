@@ -5,33 +5,47 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import com.kevinherron.mtconnect.DataItem;
 import com.kevinherron.mtconnect.DataSet;
 import com.kevinherron.mtconnect.Observation;
+import com.kevinherron.mtconnect.XmlElement;
 import com.kevinherron.opcua.mtconnect.model.types.AssetEventDataType;
 import com.kevinherron.opcua.mtconnect.model.types.MessageDataType;
 import com.kevinherron.opcua.mtconnect.model.types.ThreeSpaceSampleDataType;
 import java.time.DateTimeException;
 import java.time.Instant;
-import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
-import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
-import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
-import org.eclipse.milo.opcua.stack.core.types.structured.EnumValueType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 
 /** One probe declaration. The agent mirror serializes observation and asset updates. */
 final class Reading {
+  private static final DataValue BAD_NO_DATA = new DataValue(StatusCodes.Bad_NoData);
+  private static final StatusCode BAD_OUT_OF_RANGE = new StatusCode(StatusCodes.Bad_OutOfRange);
+  private static final StatusCode UNCERTAIN_SUBSTITUTE =
+      new StatusCode(StatusCodes.Uncertain_SubstituteValue);
+
+  private record CachedEntry(XmlElement element, String xml) {}
+
+  private record SubstituteConstraint(String label, UInteger value) {}
+
   final UaNode node;
+  private final Nodes nodes;
   private final DataItem item;
   private final Kind kind;
+  private final String category;
+  private final boolean timeSeries;
+  private final boolean int32;
+  private final boolean discrete;
+  private final String defaultSampleRate;
+  private final SubstituteConstraint substituteConstraint;
   private final Map<String, Integer> vocabulary;
   private final Map<String, Integer> reasons;
   private final DataSet dataSet;
@@ -40,6 +54,8 @@ final class Reading {
   private final UaVariableNode reset;
   private final UaVariableNode duration;
   private final UaVariableNode sampleRate;
+  private Map<String, CachedEntry> entryXmlCache;
+  private boolean durationMissing;
   private boolean received;
   private StatusCode unresolvedAssetQuality;
 
@@ -98,6 +114,7 @@ final class Reading {
       DataItem item,
       List<NodeId> hierarchy,
       String deviceName) {
+    this.nodes = nodes;
     this.item = item;
     var model = nodes.model;
     var classId =
@@ -113,8 +130,19 @@ final class Reading {
                 "MTDataItemSubClassType",
                 Names.vendor(item.element(), item.subType()));
     kind = Kind.of(item, model, classId);
+    category = item.category();
+    timeSeries = "TIME_SERIES".equals(item.representation());
+    int32 =
+        kind == Kind.NUMBER
+            && switch (item.type()) {
+              case "LINE_NUMBER", "BLOCK_COUNT", "PART_COUNT" -> true;
+              default -> false;
+            };
+    discrete = item.discrete();
+    defaultSampleRate = timeSeries ? item.element().attribute("sampleRate") : null;
     dataSet = kind == Kind.SET ? new DataSet() : null;
     vocabulary = model.enumeration(classId);
+    substituteConstraint = kind == Kind.ENUM ? findSubstituteConstraint(item, vocabulary) : null;
     reasons = model.enumeration(model.id("MTResetTriggerType"));
     var type = model.id(kind.type);
     if (kind == Kind.CONDITION) {
@@ -126,11 +154,7 @@ final class Reading {
             case MESSAGE -> model.id("MessageDataType");
             case VECTOR -> model.id("ThreeSpaceSampleDataType");
             case SAMPLE -> NodeIds.Double;
-            case NUMBER ->
-                switch (item.type()) {
-                  case "LINE_NUMBER", "BLOCK_COUNT", "PART_COUNT" -> NodeIds.Int32;
-                  default -> NodeIds.Double;
-                };
+            case NUMBER -> int32 ? NodeIds.Int32 : NodeIds.Double;
             case ENUM -> NodeIds.UInt32;
             default -> NodeIds.String;
           };
@@ -146,21 +170,11 @@ final class Reading {
     if (kind == Kind.ENUM) {
       // The NodeSet derives from MultiStateDiscreteType. The prose and earlier
       // examples also use MultiStateValueDiscreteType. Provide both standard views.
-      int size = vocabulary.values().stream().mapToInt(Integer::intValue).max().orElseThrow() + 1;
-      LocalizedText[] labels = new LocalizedText[size];
-      Arrays.fill(labels, LocalizedText.NULL_VALUE);
-      vocabulary.forEach((label, index) -> labels[index] = LocalizedText.english(label));
-      nodes.property(node, new QualifiedName(0, "EnumStrings"), NodeIds.LocalizedText, labels);
-      var values =
-          vocabulary.entrySet().stream()
-              .map(
-                  e ->
-                      new EnumValueType(
-                          e.getValue().longValue(),
-                          LocalizedText.english(e.getKey()),
-                          LocalizedText.NULL_VALUE))
-              .toArray(EnumValueType[]::new);
-      nodes.property(node, new QualifiedName(0, "EnumValues"), NodeIds.EnumValueType, values);
+      var enumProperties = model.enumProperties(classId);
+      nodes.propertyDataValue(
+          node, Nodes.ENUM_STRINGS, NodeIds.LocalizedText, true, enumProperties.enumStrings());
+      nodes.propertyDataValue(
+          node, Nodes.ENUM_VALUES, NodeIds.EnumValueType, true, enumProperties.enumValues());
       text = nodes.property(node, model.name("ValueAsText"), NodeIds.String, null);
     } else {
       text = null;
@@ -173,18 +187,34 @@ final class Reading {
           default -> null;
         };
     sampleRate =
-        item.representation().equals("TIME_SERIES")
-            ? nodes.property(node, model.name("SampleRate"), NodeIds.Double, null)
-            : null;
+        timeSeries ? nodes.property(node, model.name("SampleRate"), NodeIds.Double, null) : null;
     duration =
-        (item.element().attribute("statistic") != null
-                || item.representation().equals("TIME_SERIES"))
+        (item.element().attribute("statistic") != null || timeSeries)
             ? nodes.property(node, model.name("Duration"), NodeIds.Duration, null)
             : null;
     events =
         (kind == Kind.MESSAGE || kind == Kind.CONDITION)
             ? new Events(nodes, node, item, hierarchy, deviceName, classId, subclassId)
             : null;
+  }
+
+  boolean isAsset() {
+    return kind == Kind.ASSET;
+  }
+
+  private static SubstituteConstraint findSubstituteConstraint(
+      DataItem item, Map<String, Integer> vocabulary) {
+    var constraints = item.constraints();
+    if (constraints.isEmpty()) {
+      return null;
+    }
+    var values = Metadata.elements(constraints.get(), "Value");
+    if (values.size() != 1) {
+      return null;
+    }
+    String label = values.get(0).text().strip();
+    Integer field = vocabulary.get(label);
+    return field == null ? null : new SubstituteConstraint(label, uint(field));
   }
 
   void beginSnapshot() {
@@ -216,30 +246,24 @@ final class Reading {
     if (kind == Kind.ENUM && substituteConstraint()) {
       return;
     }
-    bad(fallbackStatus, null);
+    bad(fallbackStatus, null, DateTime.now());
   }
 
   // OPC 30070-1, Figure 21. A single constrained state is static. Where there is no
   // observation, report its provenance without inventing a source timestamp.
   private boolean substituteConstraint() {
-    var values = item.constraints().map(c -> Metadata.elements(c, "Value")).orElse(List.of());
-    if (values.size() != 1) {
+    if (substituteConstraint == null) {
       return false;
     }
-
-    String label = values.get(0).text().strip();
-    Integer field = vocabulary.get(label);
-    if (field == null) {
-      return false;
-    }
-    var status = new StatusCode(StatusCodes.Uncertain_SubstituteValue);
-    text.setValue(value(label, null, status));
-    ((UaVariableNode) node).setValue(value(uint(field), null, status));
+    var serverTime = DateTime.now();
+    text.setValue(value(substituteConstraint.label(), null, UNCERTAIN_SUBSTITUTE, serverTime));
+    ((UaVariableNode) node)
+        .setValue(value(substituteConstraint.value(), null, UNCERTAIN_SUBSTITUTE, serverTime));
     return true;
   }
 
-  private void bad(long status, DateTime time) {
-    var value = new DataValue(Variant.NULL_VALUE, new StatusCode(status), time, DateTime.now());
+  private void bad(long status, DateTime time, DateTime serverTime) {
+    var value = new DataValue(Variant.NULL_VALUE, new StatusCode(status), time, serverTime);
     if (node instanceof UaVariableNode variable) {
       variable.setValue(value);
     }
@@ -251,6 +275,7 @@ final class Reading {
     }
     if (duration != null) {
       duration.setValue(value);
+      durationMissing = false;
     }
     if (reset != null) {
       reset.setValue(value);
@@ -262,14 +287,17 @@ final class Reading {
     if (dataSet != null) {
       dataSet.clear();
     }
+    if (entryXmlCache != null) {
+      entryXmlCache.clear();
+    }
   }
 
-  void accept(Observation observation, boolean snapshot) {
+  void accept(Observation observation, boolean snapshot, DateTime serverTime) {
     received = true;
     unresolvedAssetQuality = null;
     var time = new DateTime(observation.timestamp());
-    if (!item.category().equals(observation.category())) {
-      bad(StatusCodes.Bad_TypeMismatch, time);
+    if (!category.equals(observation.category())) {
+      bad(StatusCodes.Bad_TypeMismatch, time, serverTime);
       return;
     }
     if (kind == Kind.CONDITION) {
@@ -277,59 +305,65 @@ final class Reading {
       return;
     }
     if (observation.unavailable()) {
-      bad(StatusCodes.Bad_NotConnected, time);
+      bad(StatusCodes.Bad_NotConnected, time, serverTime);
       return;
     }
     try {
-      var status = quality(observation);
+      var status = quality(observation, time, serverTime);
       if (duration != null) {
         String seconds = observation.element().attribute("duration");
-        duration.setValue(
-            seconds == null
-                ? new DataValue(StatusCodes.Bad_NoData)
-                : value(Double.parseDouble(seconds) * 1000.0, time, status));
+        if (seconds == null) {
+          if (!durationMissing) {
+            duration.setValue(BAD_NO_DATA);
+            durationMissing = true;
+          }
+        } else {
+          duration.setValue(value(Double.parseDouble(seconds) * 1000.0, time, status, serverTime));
+          durationMissing = false;
+        }
       }
-      if (item.representation().equals("TIME_SERIES")) {
-        series(observation, status);
+      if (timeSeries) {
+        series(observation, time, status, serverTime);
         return;
       }
 
-      String raw = observation.value();
-      String assetType = observation.element().attribute("assetType");
-      if (kind == Kind.ASSET && (assetType == null || assetType.isBlank())) {
-        // Native MTConnect permits omitting the mandatory Table 56 field.
-        // Resolve it from the inventory, even when the asset arrives after the stream.
-        unresolvedAssetQuality = status;
-        if (status.isGood()) {
-          status = StatusCode.UNCERTAIN;
-        }
-        assetType = "";
-      }
-      Object value =
-          switch (kind) {
-            case NUMBER, SAMPLE -> number(raw);
-            case VECTOR -> vector(observation.numbers());
-            case MESSAGE -> new MessageDataType(observation.element().attribute("nativeCode"), raw);
-            case ASSET -> new AssetEventDataType(raw.strip(), assetType);
-            case SET -> entries(observation, snapshot);
-            case ENUM -> {
-              text.setValue(value(raw, time, status));
-              Integer field = vocabulary.get(raw.strip());
-              yield field == null ? null : uint(field);
+      Object value;
+      switch (kind) {
+        case NUMBER, SAMPLE -> value = number(observation.value());
+        case VECTOR -> value = vector(observation.numbers());
+        case MESSAGE ->
+            value =
+                new MessageDataType(
+                    observation.element().attribute("nativeCode"), observation.value());
+        case ASSET -> {
+          String assetType = observation.element().attribute("assetType");
+          if (assetType == null || assetType.isBlank()) {
+            // Native MTConnect permits omitting the mandatory Table 56 field.
+            // Resolve it from the inventory, even when the asset arrives after the stream.
+            unresolvedAssetQuality = status;
+            if (status.isGood()) {
+              status = StatusCode.UNCERTAIN;
             }
-            default -> raw;
-          };
+            assetType = "";
+          }
+          value = new AssetEventDataType(observation.value().strip(), assetType);
+        }
+        case SET -> value = entries(observation, snapshot);
+        case ENUM -> {
+          String raw = observation.value();
+          text.setValue(value(raw, time, status, serverTime));
+          Integer field = vocabulary.get(raw.strip());
+          value = field == null ? null : uint(field);
+        }
+        default -> value = observation.value();
+      }
       ((UaVariableNode) node)
-          .setValue(
-              value(
-                  value,
-                  time,
-                  value == null ? new StatusCode(StatusCodes.Bad_OutOfRange) : status));
+          .setValue(value(value, time, value == null ? BAD_OUT_OF_RANGE : status, serverTime));
       if (kind == Kind.MESSAGE) {
         events.message(observation);
       }
     } catch (IllegalArgumentException | DateTimeException e) {
-      bad(StatusCodes.Bad_DecodingError, time);
+      bad(StatusCodes.Bad_DecodingError, time, serverTime);
     }
   }
 
@@ -343,51 +377,93 @@ final class Reading {
       String type = assets.typeOf(event.getAssetId());
       if (type != null) {
         var resolved = new AssetEventDataType(event.getAssetId(), type);
-        variable.setValue(value(resolved, current.sourceTime(), unresolvedAssetQuality));
+        variable.setValue(
+            value(resolved, current.sourceTime(), unresolvedAssetQuality, DateTime.now()));
         unresolvedAssetQuality = null;
       }
     }
   }
 
   private Number number(String raw) {
-    if (((UaVariableNode) node).getDataType().equals(NodeIds.Int32)) {
-      return Integer.valueOf(raw.strip());
+    String stripped = raw.strip();
+    if (int32) {
+      return Integer.valueOf(stripped);
     }
-    return switch (raw.strip()) {
+    return switch (stripped) {
       case "INF" -> Double.POSITIVE_INFINITY;
       case "-INF" -> Double.NEGATIVE_INFINITY;
-      default -> Double.valueOf(raw.strip());
+      default -> Double.valueOf(stripped);
     };
   }
 
-  private StatusCode quality(Observation observation) {
-    long code =
-        switch (Objects.toString(observation.quality(), "")) {
-          case "INVALID" -> StatusCodes.Bad_SensorFailure;
-          case "UNVERIFIABLE", "QUESTIONABLE" -> StatusCode.UNCERTAIN.getValue();
-          default -> 0L;
-        };
-    String triggered = observation.element().attribute("resetTriggered");
-    if (triggered != null && reset != null) {
-      Integer reason = reasons.get(triggered);
-      reset.setValue(
-          value(
-              reason,
-              new DateTime(observation.timestamp()),
-              reason == null ? new StatusCode(StatusCodes.Bad_OutOfRange) : StatusCode.GOOD));
-      code |= 1L << 14;
+  private StatusCode quality(Observation observation, DateTime time, DateTime serverTime) {
+    String quality = observation.quality();
+    long code;
+    if (quality == null) {
+      code = 0L;
+    } else {
+      code =
+          switch (quality) {
+            case "INVALID" -> StatusCodes.Bad_SensorFailure;
+            case "UNVERIFIABLE", "QUESTIONABLE" -> StatusCode.UNCERTAIN.getValue();
+            default -> 0L;
+          };
     }
-    return new StatusCode(code);
+    if (reset != null) {
+      String triggered = observation.element().attribute("resetTriggered");
+      if (triggered != null) {
+        Integer reason = reasons.get(triggered);
+        reset.setValue(
+            value(reason, time, reason == null ? BAD_OUT_OF_RANGE : StatusCode.GOOD, serverTime));
+        code |= 1L << 14;
+      }
+    }
+    return code == 0L ? StatusCode.GOOD : new StatusCode(code);
   }
 
-  private static DataValue value(Object raw, DateTime time, StatusCode status) {
-    return new DataValue(new Variant(raw), status, time, DateTime.now());
+  private static DataValue value(
+      Object raw, DateTime time, StatusCode status, DateTime serverTime) {
+    return new DataValue(new Variant(raw), status, time, serverTime);
   }
 
   private String entries(Observation observation, boolean snapshot) {
-    dataSet.apply(observation, snapshot || item.discrete());
-    StringBuilder xml = new StringBuilder("<Entries>");
-    dataSet.entries().values().forEach(row -> xml.append(row.element().toXml()));
+    dataSet.apply(observation, snapshot || discrete);
+    Map<String, Observation.Entry> current = dataSet.entries();
+    if (current.isEmpty()) {
+      if (entryXmlCache != null) {
+        entryXmlCache.clear();
+      }
+      return "<Entries></Entries>";
+    }
+    if (entryXmlCache == null) {
+      entryXmlCache = new HashMap<>();
+    }
+    int size = current.size();
+    String[] fragments = new String[size];
+    int totalLength = "<Entries></Entries>".length();
+    int i = 0;
+    for (var entry : current.entrySet()) {
+      String key = entry.getKey();
+      XmlElement element = entry.getValue().element();
+      CachedEntry cached = entryXmlCache.get(key);
+      String xml;
+      if (cached != null && cached.element() == element) {
+        xml = cached.xml();
+      } else {
+        xml = element.toXml();
+        entryXmlCache.put(key, new CachedEntry(element, xml));
+      }
+      fragments[i++] = xml;
+      totalLength += xml.length();
+    }
+    if (entryXmlCache.size() > size) {
+      entryXmlCache.keySet().retainAll(current.keySet());
+    }
+    StringBuilder xml = new StringBuilder(totalLength);
+    xml.append("<Entries>");
+    for (String fragment : fragments) {
+      xml.append(fragment);
+    }
     return xml.append("</Entries>").toString();
   }
 
@@ -399,7 +475,8 @@ final class Reading {
         xyz[0], xyz.length > 1 ? xyz[1] : Double.NaN, xyz.length > 2 ? xyz[2] : Double.NaN);
   }
 
-  private void series(Observation observation, StatusCode status) {
+  private void series(
+      Observation observation, DateTime time, StatusCode status, DateTime serverTime) {
     if (kind != Kind.SAMPLE) {
       throw new IllegalArgumentException("Expected a scalar sample");
     }
@@ -408,11 +485,20 @@ final class Reading {
     // §8.5 permits a different rate per observation. Publish the effective
     // frequency before the first point, including when only the stream supplies it.
     String rate = observation.element().attribute("sampleRate");
-    double hz = Double.parseDouble(rate != null ? rate : item.element().attribute("sampleRate"));
-    sampleRate.setValue(value(hz, new DateTime(observation.timestamp()), status));
-    for (var point : points) {
-      var time = new DateTime(point.timestamp());
-      ((UaVariableNode) node).setValue(value(point.value(), time, status));
+    double hz = Double.parseDouble(rate != null ? rate : defaultSampleRate);
+    sampleRate.setValue(value(hz, time, status, serverTime));
+    if (points.isEmpty()) {
+      return;
+    }
+    var variable = (UaVariableNode) node;
+    if (!nodes.space.hasZeroIntervalItems(node.getNodeId()) && !Nodes.hasExternalObservers(node)) {
+      var last = points.get(points.size() - 1);
+      variable.setValue(value(last.value(), new DateTime(last.timestamp()), status, serverTime));
+      return;
+    }
+    for (int i = 0, size = points.size(); i < size; i++) {
+      var point = points.get(i);
+      variable.setValue(value(point.value(), new DateTime(point.timestamp()), status, serverTime));
     }
   }
 }

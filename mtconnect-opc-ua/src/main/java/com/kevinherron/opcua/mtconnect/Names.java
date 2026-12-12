@@ -13,17 +13,39 @@ final class Names {
     if (text == null) {
       return "";
     }
-    StringBuilder result = new StringBuilder();
-    for (String word : text.substring(text.indexOf(':') + 1).split("_")) {
-      if (word.isEmpty()) {
-        continue;
+    int len = text.length();
+    int i = text.indexOf(':') + 1;
+    if (i >= len) {
+      return "";
+    }
+    StringBuilder result = new StringBuilder(len - i);
+    while (i < len) {
+      while (i < len && text.charAt(i) == '_') {
+        i++;
       }
-      if ("PH".equals(word)) {
-        result.append(word);
+      if (i >= len) {
+        break;
+      }
+      int start = i;
+      while (i < len && text.charAt(i) != '_') {
+        i++;
+      }
+      int end = i;
+      if (end - start == 2 && text.charAt(start) == 'P' && text.charAt(start + 1) == 'H') {
+        result.append("PH");
       } else {
-        result
-            .append(Character.toUpperCase(word.charAt(0)))
-            .append(word.substring(1).toLowerCase(Locale.ROOT));
+        result.append(Character.toUpperCase(text.charAt(start)));
+        for (int j = start + 1; j < end; j++) {
+          char c = text.charAt(j);
+          if (c >= 'A' && c <= 'Z') {
+            result.append((char) (c + ('a' - 'A')));
+          } else if (c < 128) {
+            result.append(c);
+          } else {
+            result.append(text.substring(j, end).toLowerCase(Locale.ROOT));
+            break;
+          }
+        }
       }
     }
     return result.toString();
@@ -48,10 +70,14 @@ final class Names {
   }
 
   static String vendor(XmlElement context, String value) {
-    if (value == null || !value.contains(":")) {
+    if (value == null) {
       return null;
     }
-    var prefix = value.substring(0, value.indexOf(':'));
+    int colon = value.indexOf(':');
+    if (colon < 0) {
+      return null;
+    }
+    var prefix = value.substring(0, colon);
     return context.namespaces().getOrDefault(prefix, "urn:mtconnect:prefix:" + prefix);
   }
 

@@ -19,12 +19,14 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.LinkedBlockingQueue;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.EventListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
+import org.eclipse.milo.opcua.sdk.server.nodes.AttributeObserver;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -828,5 +830,191 @@ class CompanionModelTest {
         false);
     assertTrue(variable("temp").getValue().statusCode().isGood());
     assertEquals(23d, value("temp"));
+  }
+
+  @Test
+  void installsHasTypeDefinitionForwardOnlyWithoutInverseReferencesOnTypes() {
+    assertTrue(space.getNodeManager().getReferences(NodeIds.PropertyType).isEmpty());
+    assertTrue(space.getNodeManager().getReferences(model.id("MTSampleType")).isEmpty());
+    assertTrue(space.getNodeManager().getReferences(model.id("MTDeviceType")).isEmpty());
+
+    reference("item/temp", NodeIds.HasTypeDefinition, model.id("MTSampleType"));
+    reference("item/temp/property/Category", NodeIds.HasTypeDefinition, NodeIds.PropertyType);
+    reference("component/x", NodeIds.HasTypeDefinition, model.id("LinearType"));
+    assertEquals(model.id("MTSampleType"), variable("temp").getTypeDefinitionNode().getNodeId());
+    assertEquals(
+        NodeIds.PropertyType,
+        variable("temp/property/Category").getTypeDefinitionNode().getNodeId());
+  }
+
+  @Test
+  void cachesDataSetEntryXmlAcrossDeltasRemovalsAndUnavailableClears() throws IOException {
+    graph.apply(
+        streams(
+            """
+            <Events><VariableDataSet at sequence="1" dataItemId="dataset">
+              <Entry key="A">10</Entry><Entry key="B">20</Entry><Entry key="C">30</Entry>
+            </VariableDataSet></Events>
+            """),
+        true);
+    assertEquals(
+        "<Entries>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"A\">10</Entry>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"B\">20</Entry>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"C\">30</Entry>"
+            + "</Entries>",
+        value("dataset"));
+
+    graph.apply(
+        streams(
+            """
+            <Events><VariableDataSet at sequence="2" dataItemId="dataset">
+              <Entry key="B">25</Entry>
+            </VariableDataSet></Events>
+            """),
+        false);
+    assertEquals(
+        "<Entries>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"A\">10</Entry>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"B\">25</Entry>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"C\">30</Entry>"
+            + "</Entries>",
+        value("dataset"));
+
+    graph.apply(
+        streams(
+            """
+            <Events><VariableDataSet at sequence="3" dataItemId="dataset">
+              <Entry key="A" removed="true"/>
+            </VariableDataSet></Events>
+            """),
+        false);
+    assertEquals(
+        "<Entries>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"B\">25</Entry>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"C\">30</Entry>"
+            + "</Entries>",
+        value("dataset"));
+
+    graph.apply(
+        streams(
+            """
+            <Events><VariableDataSet at sequence="4" dataItemId="dataset">UNAVAILABLE</VariableDataSet></Events>
+            """),
+        false);
+    assertEquals(StatusCodes.Bad_NotConnected, variable("dataset").getValue().statusCode().value());
+    assertNull(value("dataset"));
+
+    graph.apply(
+        streams(
+            """
+            <Events><VariableDataSet at sequence="5" dataItemId="dataset">
+              <Entry key="A">100</Entry>
+            </VariableDataSet></Events>
+            """),
+        false);
+    assertEquals(
+        "<Entries>"
+            + "<Entry xmlns=\"urn:mtconnect.org:MTConnectStreams:2.5\" key=\"A\">100</Entry>"
+            + "</Entries>",
+        value("dataset"));
+  }
+
+  @Test
+  void timeSeriesUsesFinalPointFastPathAndExpandsForZeroIntervalOrExternalObservers()
+      throws IOException {
+    var series = variable("series");
+    assertFalse(Nodes.hasExternalObservers(series));
+
+    // Fast path: no zero-interval monitored item and no external observer.
+    graph.apply(
+        streams(
+            """
+            <Samples><AmperageTimeSeries at dataItemId="series" sequence="1" sampleCount="4">
+              10 20 30 40
+            </AmperageTimeSeries></Samples>
+            """),
+        false);
+    assertEquals(40.0, series.getValue().value().value());
+    assertEquals(
+        new DateTime(Instant.parse("2025-01-01T00:00:01Z")), series.getValue().sourceTime());
+    assertEquals(4.0, value("series/property/SampleRate"));
+
+    // Validation still runs on the fast path.
+    graph.apply(
+        streams(
+            """
+            <Samples><AmperageTimeSeries at dataItemId="series" sequence="2" sampleCount="4">
+              10 20
+            </AmperageTimeSeries></Samples>
+            """),
+        false);
+    assertEquals(StatusCodes.Bad_DecodingError, series.getValue().statusCode().value());
+
+    // Zero-interval monitored item triggers full chronological expansion.
+    var samples = new LinkedBlockingQueue<DataValue>();
+    var item = MtConnectBindingTest.item(server, series.getNodeId(), 0, samples);
+    space.onDataItemsCreated(List.of(item));
+    try {
+      samples.clear();
+      graph.apply(
+          streams(
+              """
+              <Samples><AmperageTimeSeries at dataItemId="series" sequence="3" sampleCount="3">
+                1 2 4
+              </AmperageTimeSeries></Samples>
+              """),
+          false);
+      assertEquals(3, samples.size());
+      assertEquals(1.0, samples.remove().value().value());
+      assertEquals(2.0, samples.remove().value().value());
+      assertEquals(4.0, samples.remove().value().value());
+    } finally {
+      space.onDataItemsDeleted(List.of(item));
+    }
+    assertFalse(space.hasZeroIntervalItems(series.getNodeId()));
+
+    // External observer triggers full expansion until removed.
+    var observed = new ArrayList<Double>();
+    AttributeObserver observer =
+        (node, id, value) -> {
+          if (id == AttributeId.Value) {
+            observed.add((Double) ((DataValue) value).value().value());
+          }
+        };
+    AttributeObserver unrelated = (node, id, value) -> {};
+    series.addAttributeObserver(observer);
+    assertTrue(Nodes.hasExternalObservers(series));
+    series.removeAttributeObserver(unrelated);
+    assertTrue(Nodes.hasExternalObservers(series));
+    graph.apply(
+        streams(
+            """
+            <Samples><AmperageTimeSeries at dataItemId="series" sequence="4" sampleCount="3">
+              5 6 7
+            </AmperageTimeSeries></Samples>
+            """),
+        false);
+    assertEquals(List.of(5.0, 6.0, 7.0), observed);
+    series.removeAttributeObserver(observer);
+    assertFalse(Nodes.hasExternalObservers(series));
+  }
+
+  @Test
+  void applyReportsAssetObservationsEvenWhenUnmapped() throws IOException {
+    assertFalse(
+        graph.apply(
+            streams(
+                """
+                <Samples><Temperature at dataItemId="temp" sequence="1">20</Temperature></Samples>
+                """),
+            false));
+    assertTrue(
+        graph.apply(
+            streams(
+                """
+                <Events><AssetChanged at dataItemId="unknown" sequence="2">tool-9</AssetChanged></Events>
+                """),
+            false));
   }
 }

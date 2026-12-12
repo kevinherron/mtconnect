@@ -9,6 +9,7 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -139,8 +140,12 @@ record ServerIdentity(
       }
     }
 
-    Files.write(directory.resolve("server.der"), certificate.getEncoded());
-    byte[] fingerprint = MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded());
+    byte[] encoded = certificate.getEncoded();
+    Path der = directory.resolve("server.der");
+    if (!Files.exists(der) || !Arrays.equals(Files.readAllBytes(der), encoded)) {
+      Files.write(der, encoded);
+    }
+    byte[] fingerprint = MessageDigest.getInstance("SHA-256").digest(encoded);
     logger.info(
         "Application {} certificate SHA-256 {}", uri, HexFormat.of().formatHex(fingerprint));
 
