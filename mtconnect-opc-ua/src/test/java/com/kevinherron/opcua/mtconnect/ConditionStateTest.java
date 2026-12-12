@@ -144,6 +144,59 @@ class ConditionStateTest {
     assertEquals("Warning", state.level());
   }
 
+  @Test
+  void tracksFaultCountAndCachesActiveCodesAcrossSeverityTransitions() {
+    String[] initialEmpty = state.activeCodes();
+    assertEquals(0, initialEmpty.length);
+    assertEquals("Normal", state.level());
+
+    // Clearing an empty state leaves level Normal and reuses the shared empty array.
+    accept("Normal", "", "noop");
+    assertSame(initialEmpty, state.activeCodes());
+    assertEquals("Normal", state.level());
+
+    // Normal -> Warning -> Fault (A) -> Fault (B) -> Warning (A) -> Normal (B) -> Normal (A).
+    accept("Warning", "A", "warn");
+    assertEquals("Warning", state.level());
+    String[] onlyA = state.activeCodes();
+    assertArrayEquals(new String[] {"A"}, onlyA);
+
+    accept("Fault", "A", "escalated");
+    assertEquals("Fault", state.level());
+    assertSame(onlyA, state.activeCodes());
+
+    accept("Fault", "B", "second fault");
+    assertEquals("Fault", state.level());
+    String[] both = state.activeCodes();
+    assertArrayEquals(new String[] {"A", "B"}, both);
+
+    // Downgrading A still leaves Fault B active.
+    accept("Warning", "A", "downgraded");
+    assertEquals("Fault", state.level());
+    assertSame(both, state.activeCodes());
+
+    // Snapshot omitting Fault B clears B and drops level to Warning.
+    state.beginSnapshot();
+    accept("Warning", "A", "still warning");
+    assertTrue(state.endSnapshot(TIME.plusSeconds(5)));
+    assertEquals("Warning", state.level());
+    assertArrayEquals(new String[] {"A"}, state.activeCodes());
+
+    // Clearing final Warning returns to Normal and reuses the shared empty array.
+    accept("Normal", "A", "clear");
+    assertEquals("Normal", state.level());
+    assertSame(initialEmpty, state.activeCodes());
+
+    // Disabling an active fault resets fault count cleanly.
+    accept("Fault", "C", "trip");
+    assertEquals("Fault", state.level());
+    state.disable(new StatusCode(StatusCodes.Bad_NoCommunication), TIME.plusSeconds(10));
+    assertEquals("Normal", state.level());
+    assertSame(initialEmpty, state.activeCodes());
+    accept("Warning", "D", "after disable");
+    assertEquals("Warning", state.level());
+  }
+
   private StatusCode accept(String level, String code, String text) {
     return accept(level, Map.of(new QName("conditionId"), code), text);
   }

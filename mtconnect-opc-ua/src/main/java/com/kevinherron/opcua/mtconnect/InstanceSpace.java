@@ -22,6 +22,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 
 final class InstanceSpace extends ManagedNamespaceWithLifecycle {
   private static final int MAX_CACHED_NAMES = 4096;
+  final EventNodes eventNodes;
   final ConditionRefresh refresh;
   private final SubscriptionModel sampling;
   // SubscriptionModel applies callbacks asynchronously. A replacement server needs the current
@@ -29,18 +30,21 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
   private final Set<DataItem> dataItems = ConcurrentHashMap.newKeySet();
   private final Map<NodeId, Set<DataItem>> changes = new ConcurrentHashMap<>();
   private final Set<EventItem> eventItems = ConcurrentHashMap.newKeySet();
+  private final Map<NodeId, Set<EventItem>> eventItemsByNode = new ConcurrentHashMap<>();
   private final Map<String, QualifiedName> localNames = new ConcurrentHashMap<>();
   private final Map<String, LocalizedText> englishLabels = new ConcurrentHashMap<>();
 
   InstanceSpace(OpcUaServer server) {
     super(server, MtConnectBinding.NAMESPACE_URI);
 
-    refresh = new ConditionRefresh(server);
+    eventNodes = new EventNodes(server);
+    refresh = new ConditionRefresh(server, eventNodes);
     getLifecycleManager().addShutdownTask(refresh::close);
     sampling = new SubscriptionModel(server, this);
     getLifecycleManager().addLifecycle(sampling);
     getLifecycleManager().addShutdownTask(dataItems::clear);
     getLifecycleManager().addShutdownTask(eventItems::clear);
+    getLifecycleManager().addShutdownTask(eventItemsByNode::clear);
     getLifecycleManager().addShutdownTask(changes::clear);
     getLifecycleManager().addShutdownTask(localNames::clear);
     getLifecycleManager().addShutdownTask(englishLabels::clear);
@@ -178,25 +182,77 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
 
   @Override
   public void onEventItemsCreated(List<EventItem> items) {
-    eventItems.addAll(items);
+    for (EventItem item : items) {
+      eventItems.add(item);
+      eventItemsByNode.compute(
+          item.getReadValueId().getNodeId(),
+          (key, registered) -> {
+            if (registered == null) {
+              registered = ConcurrentHashMap.newKeySet();
+            }
+            registered.add(item);
+            return registered;
+          });
+    }
   }
 
   @Override
   public void onEventItemsDeleted(List<EventItem> items) {
-    items.forEach(eventItems::remove);
+    for (EventItem item : items) {
+      eventItems.remove(item);
+      eventItemsByNode.computeIfPresent(
+          item.getReadValueId().getNodeId(),
+          (key, registered) -> {
+            registered.remove(item);
+            return registered.isEmpty() ? null : registered;
+          });
+    }
   }
 
-  void publish(BaseEventTypeNode event, ConditionRefresh.Notification notification) {
+  boolean hasEventTargets(
+      List<NodeId> ancestors, MtConnectBinding.AgentOptions options, boolean allowServerWide) {
+    if (allowServerWide) {
+      return true;
+    }
+    if (eventItemsByNode.isEmpty()) {
+      return false;
+    }
+    for (int i = 0, size = ancestors.size(); i < size; i++) {
+      Set<EventItem> items = eventItemsByNode.get(ancestors.get(i));
+      if (items != null) {
+        for (EventItem item : items) {
+          if (item.isSamplingEnabled()
+              && options.allowEvents().test(Optional.ofNullable(item.getSession()))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  void publish(
+      BaseEventTypeNode event,
+      List<NodeId> ancestors,
+      MtConnectBinding.AgentOptions options,
+      boolean allowServerWide) {
     // Milo routes Server subscriptions through its notifier. For individual components
     // only deliver events originating in the monitored subtree.
-    if (notification.options().allowEvents().test(Optional.empty())) {
+    if (allowServerWide) {
       getServer().getEventNotifier().fire(event);
     }
-    for (EventItem item : eventItems) {
-      if (item.isSamplingEnabled()
-          && notification.ancestors().contains(item.getReadValueId().getNodeId())
-          && notification.allowed(item)) {
-        item.onEvent(event);
+    if (eventItemsByNode.isEmpty()) {
+      return;
+    }
+    for (int i = 0, size = ancestors.size(); i < size; i++) {
+      Set<EventItem> items = eventItemsByNode.get(ancestors.get(i));
+      if (items != null) {
+        for (EventItem item : items) {
+          if (item.isSamplingEnabled()
+              && options.allowEvents().test(Optional.ofNullable(item.getSession()))) {
+            item.onEvent(event);
+          }
+        }
       }
     }
   }

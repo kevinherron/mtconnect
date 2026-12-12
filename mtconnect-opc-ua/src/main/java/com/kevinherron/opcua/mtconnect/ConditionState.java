@@ -16,6 +16,10 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 /** Activations of one condition source. Report each transition before applying the next one. */
 final class ConditionState {
   private static final int MAX_ACTIVE = 4096;
+  private static final String[] EMPTY_CODES = new String[0];
+  private static final StatusCode BAD_NOT_CONNECTED = new StatusCode(StatusCodes.Bad_NotConnected);
+  private static final StatusCode BAD_DECODING_ERROR =
+      new StatusCode(StatusCodes.Bad_DecodingError);
 
   record Transition(
       String key,
@@ -30,6 +34,8 @@ final class ConditionState {
   private final Consumer<Transition> listener;
   private final Map<String, Integer> active = new LinkedHashMap<>();
   private final Set<String> unconfirmed = new HashSet<>();
+  private int faultCount;
+  private String[] cachedCodes = EMPTY_CODES;
 
   ConditionState(String itemId, Consumer<Transition> listener) {
     this.itemId = itemId;
@@ -37,11 +43,16 @@ final class ConditionState {
   }
 
   String level() {
-    return active.isEmpty() ? "Normal" : active.containsValue(1000) ? "Fault" : "Warning";
+    return active.isEmpty() ? "Normal" : faultCount > 0 ? "Fault" : "Warning";
   }
 
   String[] activeCodes() {
-    return active.keySet().toArray(String[]::new);
+    String[] codes = cachedCodes;
+    if (codes == null) {
+      codes = active.isEmpty() ? EMPTY_CODES : active.keySet().toArray(String[]::new);
+      cachedCodes = codes;
+    }
+    return codes;
   }
 
   void beginSnapshot() {
@@ -65,6 +76,9 @@ final class ConditionState {
   }
 
   private void clearAll(Instant time, StatusCode quality, String text, XmlElement attributes) {
+    if (active.isEmpty()) {
+      return;
+    }
     for (String key : List.copyOf(active.keySet())) {
       transition(key, 0, time, quality, text, attributes);
     }
@@ -81,15 +95,14 @@ final class ConditionState {
     String text = observation.value();
 
     if (observation.unavailable()) {
-      var quality = new StatusCode(StatusCodes.Bad_NotConnected);
       if (code != null || active.isEmpty()) {
-        transition(Objects.toString(code, ""), 0, time, quality, text, xml);
+        transition(Objects.toString(code, ""), 0, time, BAD_NOT_CONNECTED, text, xml);
       } else {
-        clearAll(time, quality, text, xml);
+        clearAll(time, BAD_NOT_CONNECTED, text, xml);
       }
       // A coded observation supplies metadata only for its own activation.
-      disable(quality, lossTime);
-      return quality;
+      disable(BAD_NOT_CONNECTED, lossTime);
+      return BAD_NOT_CONNECTED;
     }
 
     switch (observation.type()) {
@@ -106,9 +119,8 @@ final class ConditionState {
         }
       }
       default -> {
-        var quality = new StatusCode(StatusCodes.Bad_DecodingError);
-        disable(quality, lossTime);
-        return quality;
+        disable(BAD_DECODING_ERROR, lossTime);
+        return BAD_DECODING_ERROR;
       }
     }
     return StatusCode.GOOD;
@@ -128,8 +140,17 @@ final class ConditionState {
         throw new IllegalArgumentException("Too many concurrent conditions for " + itemId);
       }
       active.put(key, severity);
-    } else {
+      if (previous == 0) {
+        cachedCodes = null;
+      }
+    } else if (previous != 0) {
       active.remove(key);
+      cachedCodes = active.isEmpty() ? EMPTY_CODES : null;
+    }
+    if (previous == 1000 && severity != 1000) {
+      faultCount--;
+    } else if (previous != 1000 && severity == 1000) {
+      faultCount++;
     }
     listener.accept(new Transition(key, previous, severity, time, quality, text, attributes));
   }
