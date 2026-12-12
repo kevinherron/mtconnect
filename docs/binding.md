@@ -1,6 +1,7 @@
 # Embedding MTConnect in Eclipse Milo
 
 Use this API when your application owns the HTTP clients and the Milo server.
+For managed clients and server replacement, use the [shared runtime](core.md).
 To browse an existing server, start with [address space and identity](#address-space-and-identity).
 
 Follow the [build setup](../README.md#build-and-test) and install the library with

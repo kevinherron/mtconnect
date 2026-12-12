@@ -6,7 +6,7 @@ Use the OPC UA binding to publish the data in an Eclipse Milo server.
 | Goal | Start here |
 | --- | --- |
 | Query an agent or follow a stream from Java | [Java client](docs/client.md) · No runtime dependencies |
-| Add agents to an existing Milo server | [OPC UA binding](docs/binding.md) |
+| Add agents to an existing Milo server | [Shared runtime](docs/core.md) or [direct binding](docs/binding.md) for caller-owned HTTP clients |
 | Check support for a device, data item or asset | [Compatibility and mapping coverage](docs/coverage.md) |
 
 ## Compatibility
@@ -34,6 +34,8 @@ mise exec -- java -cp mtconnect-client/target/classes interop/VerifyAgents.java 
 To install just the Java library and its parent POM in your local Maven
 repository, run `mise exec -- mvn -pl mtconnect-client -am clean install`.
 The library coordinates are `com.kevinherron.mtconnect:mtconnect-client:1.0-SNAPSHOT`.
+Use `mtconnect-core` or `mtconnect-opc-ua` in place of `mtconnect-client`
+to include the corresponding Milo integration.
 
 ## Contributing
 
