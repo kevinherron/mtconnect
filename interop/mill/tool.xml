@@ -1,0 +1,7 @@
+<CuttingTool assetId="EM-12" deviceUuid="mill-01" toolId="12" serialNumber="4812"
+             timestamp="2026-12-11T18:00:00.000Z">
+  <CuttingToolLifeCycle>
+    <CutterStatus><Status>AVAILABLE</Status></CutterStatus>
+    <ToolLife type="MINUTES" countDirection="DOWN" initial="120" limit="10">86</ToolLife>
+  </CuttingToolLifeCycle>
+</CuttingTool>

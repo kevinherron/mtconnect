@@ -1,0 +1,60 @@
+<Device id="mill" name="Mill" uuid="mill-01" nativeName="CNC-01">
+  <Description manufacturer="Example Works" model="M2" serialNumber="EW-001">
+    Two-axis training mill
+  </Description>
+  <DataItems>
+    <DataItem id="availability" category="EVENT" type="AVAILABILITY"/>
+    <DataItem id="execution" category="EVENT" type="EXECUTION"/>
+    <DataItem id="count" category="EVENT" type="PART_COUNT">
+      <InitialValue>0</InitialValue>
+      <ResetTrigger>SHIFT</ResetTrigger>
+    </DataItem>
+    <DataItem id="message" category="EVENT" type="MESSAGE"/>
+    <DataItem id="tool" category="EVENT" type="ASSET_CHANGED"/>
+    <DataItem id="path" category="SAMPLE" type="PATH_POSITION" units="MILLIMETER_3D"/>
+  </DataItems>
+  <Components>
+    <Axes id="axes">
+      <Components>
+        <Linear id="x" name="X">
+          <DataItems>
+            <DataItem id="xpos" category="SAMPLE" type="POSITION" subType="ACTUAL"
+                      units="MILLIMETER" significantDigits="5">
+              <Source>X_ENCODER</Source>
+              <Constraints><Minimum>0</Minimum><Maximum>500</Maximum></Constraints>
+            </DataItem>
+            <DataItem id="temp" category="SAMPLE" type="TEMPERATURE" units="CELSIUS"
+                      compositionId="motor" significantDigits="4">
+              <Source compositionId="motor">X_MOTOR_TEMP</Source>
+              <Constraints>
+                <Minimum>0</Minimum>
+                <Maximum>90</Maximum>
+                <Nominal>42</Nominal>
+              </Constraints>
+            </DataItem>
+            <DataItem id="series" category="SAMPLE" type="TEMPERATURE" units="CELSIUS"
+                      statistic="AVERAGE" representation="TIME_SERIES" sampleRate="100">
+              <Source dataItemId="temp">X_MOTOR_TEMP_AVG</Source>
+            </DataItem>
+            <DataItem id="system" category="CONDITION" type="SYSTEM">
+              <Source dataItemId="temp">X_MOTOR_DIAGNOSTIC</Source>
+            </DataItem>
+          </DataItems>
+          <Compositions>
+            <Composition id="motor" type="MOTOR" name="X servo"/>
+          </Compositions>
+        </Linear>
+        <Linear id="y" name="Y">
+          <DataItems>
+            <DataItem id="ypos" category="SAMPLE" type="POSITION" subType="ACTUAL"
+                      units="MILLIMETER" significantDigits="5"/>
+          </DataItems>
+        </Linear>
+      </Components>
+      <References>
+        <DataItemRef idRef="temp" name="X motor temperature"/>
+        <ComponentRef idRef="x" name="X axis"/>
+      </References>
+    </Axes>
+  </Components>
+</Device>

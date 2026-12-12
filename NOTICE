@@ -1,0 +1,14 @@
+MTConnect
+https://github.com/kevinherron/mtconnect
+
+The MIT License in LICENSE applies to this project's code. Third-party
+components retain their own licenses.
+
+Test data and specification sources
+
+The MTConnect 2.0 XML fixtures in mtconnect-client/src/test/resources
+record responses from the public demo agent at https://demo.mtconnect.org/
+in April 2025.
+
+MTConnect is a trademark of the Association for Manufacturing Technology.
+https://model.mtconnect.org/
