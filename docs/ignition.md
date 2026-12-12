@@ -53,7 +53,7 @@ mise exec -- mvn -B -ntp -Pgateway-tests -pl :mtconnect-ignition-gateway-tests -
    [module installation procedure](https://www.docs.inductiveautomation.com/docs/8.3/getting-started/installing-and-upgrading/installing-or-upgrading-a-module)
    to upload the `.modl`. Review any trust prompts and verify that **MTConnect Driver**
    is running. The module ID is `com.kevinherron.mtconnect-driver`. The
-   module uses the Maven project version, currently `0.1.0`.
+   module uses the Maven project version, currently `0.1.1-SNAPSHOT`.
 
 ## Configure an agent
 
