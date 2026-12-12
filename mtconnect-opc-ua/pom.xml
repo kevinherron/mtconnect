@@ -12,9 +12,14 @@
 
   <artifactId>mtconnect-opc-ua</artifactId>
   <name>MTConnect OPC UA Binding</name>
-  <description>Load the MTConnect companion model in Eclipse Milo.</description>
+  <description>Map MTConnect devices, observations, conditions and assets into Eclipse Milo.</description>
 
   <dependencies>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>mtconnect-client</artifactId>
+      <version>${project.version}</version>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>

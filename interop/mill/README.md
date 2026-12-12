@@ -25,13 +25,13 @@ For manual checks, run `python3 interop/mill/agent.py warning`, then replace
 | Command | XML sequence | Expected result |
 | --- | --- | --- |
 | `ready` | 1–11 | Start a new instance at any time. Count 148, temperature 42.75 °C, no active conditions. |
-| `warning` | 12 | T01 warning on SystemCondition. |
-| `fault` | 13–14 | F02 fault. T01 remains active. A message requests inspection. |
-| `clear` | 15 | One codeless Normal clears both conditions. |
-| `reset` | 16 | PartCount returns to zero with SHIFT reason 7. |
+| `warning` | 12 | T01 warning on SystemCondition, severity 500. |
+| `fault` | 13–14 | F02 fault, severity 1000. T01 remains active. A message requests inspection. |
+| `clear` | 15 | One codeless Normal clears both conditions with distinct, stable ConditionIds. |
+| `reset` | 16 | PartCount returns to zero with SHIFT reason 7 and the SemanticsChanged bit. |
 | `series` | 17 | One 100 Hz observation yields three points 10 ms apart, ending at 43.5 °C. |
 
 After a manual run or interrupted capture, use `python3 interop/mill/agent.py ready`.
-The changing instance identifier lets the client resynchronize after sequence numbers restart.
+The changing instance identifier lets the server resynchronize after sequence numbers restart.
 
 Stop the HTTP source with Ctrl+C.

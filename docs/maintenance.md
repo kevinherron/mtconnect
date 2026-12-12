@@ -55,4 +55,6 @@ mise exec -- mvn -B -ntp clean verify
 [CompanionModelTest](../mtconnect-opc-ua/src/test/java/com/kevinherron/opcua/mtconnect/CompanionModelTest.java)
 checks published nodes, types and generated constants with an unrelated namespace
 already registered. For a generator or Milo upgrade, review the script's version
-pins against the [parent POM](../pom.xml).
+pins against the [parent POM](../pom.xml). For mapping changes, update the
+handwritten binding, tests and [coverage matrix](coverage.md), then run the
+[interoperability checks](../interop/README.md).

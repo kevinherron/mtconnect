@@ -1,11 +1,13 @@
 # MTConnect
 
 Use the Java 17 client to read machine data from an MTConnect agent over HTTP(S).
-Try the [Java example](docs/client.md) with the included Python mill.
+Use the OPC UA binding to publish the data in an Eclipse Milo server.
 
 | Goal | Start here |
 | --- | --- |
 | Query an agent or follow a stream from Java | [Java client](docs/client.md) · No runtime dependencies |
+| Add agents to an existing Milo server | [OPC UA binding](docs/binding.md) |
+| Check support for a device, data item or asset | [Compatibility and mapping coverage](docs/coverage.md) |
 
 ## Compatibility
 
@@ -13,6 +15,11 @@ The client preserves namespace-qualified vendor data. [Parser tests](docs/client
 exercise common XML structures from MTConnect 1.0 through 2.8. The
 [interop lab](interop/README.md#test-three-live-agents) exercises selected
 operations against C++ and .NET agents serving XML 1.3, 2.3 and 2.7.
+
+The OPC UA binding targets OPC 30070-1 release 2.00 with errata 2.00.01 and
+Amendment 1. Some newer native features have no companion type. The
+browsable asset inventory is a project
+extension. This project is under development and makes no certification claim.
 
 ## Build and test
 

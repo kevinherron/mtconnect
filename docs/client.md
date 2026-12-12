@@ -349,4 +349,4 @@ exercise common synthetic devices, streams and errors with namespace versions
 1.0–1.8 and 2.0–2.8, and assets starting at 1.2. The 3.0 case tests how
 the parser handles a hypothetical future namespace. The [local agents](../interop/README.md) serve XML
 1.3, 2.3 and 2.7. These tests cover common document structures and selected
-operations.
+operations. See the [coverage matrix](coverage.md) for limits.

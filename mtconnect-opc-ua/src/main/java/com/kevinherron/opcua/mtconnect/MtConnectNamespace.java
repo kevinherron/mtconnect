@@ -14,6 +14,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.jspecify.annotations.NullMarked;
 
+/** Published OPC UA companion types. Use {@link MtConnectBinding} to add live agent instances. */
 @NullMarked
 public class MtConnectNamespace extends NodeSetNamespace {
 
@@ -97,10 +98,8 @@ public class MtConnectNamespace extends NodeSetNamespace {
   }
 
   /**
-   * Create an {@link MtConnectNamespace} and run initializers to register types with the Server.
-   *
-   * @param server the {@link OpcUaServer} to create the namespace for.
-   * @return the created {@link MtConnectNamespace}.
+   * Register generated codecs and type constructors and return an unstarted namespace. The binding
+   * loads the NodeSet when it starts this namespace.
    */
   public static MtConnectNamespace create(OpcUaServer server) {
     var namespace = new MtConnectNamespace(server);
