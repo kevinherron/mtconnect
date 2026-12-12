@@ -4,7 +4,9 @@
 # ///
 """Negative controls for the independent verifier. No network or Java needed."""
 
+import json
 import struct
+import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,6 +15,7 @@ from xml.etree import ElementTree as ET
 from asyncua import ua
 
 import catalog
+import suite
 from expectations import (
     INSTANCES,
     Vocabulary,
@@ -29,6 +32,34 @@ from wire import Wire, render
 
 STAMP = datetime(2026, 12, 11, 12, 34, 56, tzinfo=UTC)
 VOCAB = Vocabulary(catalog.build())
+
+
+class GatewayCoverageTests(unittest.TestCase):
+    def test_requires_all_five_ignition_phases_and_positive_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+
+            def write(prefix, phase, *, host="ignition", status="pass"):
+                (output / f"{prefix}capture.json").write_text(
+                    json.dumps({"host": host, "scenario": phase, "complete": True})
+                )
+                (output / f"{prefix}checks.json").write_text(
+                    json.dumps([{"check": "Value", "status": status}])
+                )
+
+            write("", "snapshot")
+            write("enum-", "enum-sweep")
+            write("subscriptions-", "subscriptions")
+            write("behavior-", "controlled HTTP")
+            with self.assertRaisesRegex(ValueError, "all five Ignition"):
+                suite.ignition_coverage(output)
+            write("cpp-", "cpp-transitions", host="standalone")
+            with self.assertRaisesRegex(ValueError, "all five Ignition"):
+                suite.ignition_coverage(output)
+            for status in ("skip", "fail"):
+                write("cpp-", "cpp-transitions", status=status)
+                with self.assertRaisesRegex(ValueError, "Ignition comparison"):
+                    suite.ignition_coverage(output)
 
 
 def mill():

@@ -19,6 +19,15 @@
     <module>build</module>
   </modules>
 
+  <profiles>
+    <profile>
+      <id>gateway-tests</id>
+      <modules>
+        <module>gateway-tests</module>
+      </modules>
+    </profile>
+  </profiles>
+
   <properties>
     <ignition-sdk.version>8.3.11</ignition-sdk.version>
     <opc-ua-gateway.version>10.3.11</opc-ua-gateway.version>

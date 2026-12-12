@@ -5,6 +5,21 @@ For an existing standalone server or Ignition Gateway, use the
 six-agent simulation. **It modifies assets and device models, fills the agent
 buffer and restarts a container.** Use an isolated Compose project.
 
+To exercise the same six stations through a disposable Ignition Gateway, run
+the [Gateway tests](../../docs/gateway-tests.md) with `-Dgateway.groups=simulation`.
+`SimulationIT` provisions and removes its own Compose project. It runs the
+controlled two-source workload, native audit, mapping comparison, enum sweep,
+subscriptions and C++ transitions. Testcontainers forwards just the two
+controlled HTTP listeners to the Gateway.
+It skips XSD checks by default. To include
+[schema validation](simulation.md#include-schema-validation), add
+`-Dgateway.schemas="/absolute/path/to/XML schemas"`.
+
+The Gateway coverage check requires all five UA captures to pass and enforces
+the shared baseline except for standalone JVM diagnostics and server-wide
+ConditionRefresh. It requires live condition identity. That rule also checks
+retained events during refresh, so its Gateway coverage is partial.
+
 The [catalog](CATALOG.md) identifies the published definitions and requirements.
 The [mapping decisions](DECISIONS.md) explain how the binding handles conflicting
 definitions. See the [station guide](simulation.md) for agent versions, port
@@ -39,7 +54,7 @@ Set `--cycles 0` to skip the recovery workload.
 Build the server as above and continue in `interop/comprehensive`. Use Docker
 Compose, a fresh project name, free [station ports](simulation.md#start-the-six-stations)
 and an unused output directory. Generation overwrites the station files under
-`target/`. Run only one project per checkout. Keep port overrides and the
+`target/`. Use a separate station directory per project. Keep port overrides and the
 project name in the same shell for generation, Compose and the suite.
 
 ```sh
@@ -73,7 +88,11 @@ item through addition (86 minutes), modification (72), removal
 (`BadNodeIdUnknown`) and re-addition (86). Inspect the four
 `Retained ToolLife notification` rows in `cpp-checks.json` for the same
 subscription and monitored item, the Double values, source timestamps and
-quality. Each row links to the corresponding native asset response.
+quality. Each row links to the corresponding native asset response. The
+voltage subscription must report communication loss and recovery across a
+buffer overrun and again across a container restart. During the outage,
+`cpp-peer-current.xml` supplies a fresh voltage and timestamp for the same
+item ID on the healthy modern station.
 
 Stop the project with `docker compose down` in the same shell, including
 after failures. Save container logs with `docker compose logs > target/compose.log`
@@ -88,8 +107,13 @@ diagnostics and the `*checks.json` files for expected and actual values.
 
 A `known` native result matches a [documented agent or schema difference](simulation.md#what-to-inspect-in-nativejson).
 A `skip` means the check did not run. Neither counts as positive evidence.
-The suite writes `run.json` before the final coverage check. Confirm the exit
-status even if the manifest exists.
+For a Gateway run, look under
+`mtconnect-ignition/gateway-tests/target/mtc-ignition-*/capture/` for
+`coverage.json`, native XML and the comparisons. The following manifest
+and report apply only to the standalone suite.
+
+The standalone suite writes `run.json` before the final coverage check.
+Confirm the exit status even if the manifest exists.
 
 Keep the capture directory and the scripts used for the run unchanged.
 The report checks their hashes and combines the comparisons, XML and

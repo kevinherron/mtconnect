@@ -44,6 +44,16 @@ mise exec -- mvn -B -ntp -pl :mtconnect-ignition-build -am clean verify
 unzip -l mtconnect-ignition/build/target/MTConnect-Driver-unsigned.modl
 ```
 
+### Test in a disposable Gateway
+
+The [Docker integration tests](gateway-tests.md) build the unsigned module,
+commission Ignition and verify the driver through the Gateway API, external
+OPC UA sessions and subscribed OPC tags. Run them from the repository root.
+
+```sh
+mise exec -- mvn -B -ntp -Pgateway-tests -pl :mtconnect-ignition-gateway-tests -am clean verify
+```
+
 ### Install on a Gateway
 
 1. Install and enable the OPC UA module on a Gateway running Ignition 8.3.11.
@@ -207,7 +217,7 @@ uses `OpcUaModule`, `IgnitionOpcUaServer` and `AccessControlConfig` from the
 **internal** provided dependency
 `com.inductiveautomation.opcua:opc-ua-gateway:10.3.11`. The module descriptor
 requires Ignition 8.3.11. A later release may change these APIs, restart ordering
-or host libraries. Recheck the dependency versions and run the driver tests and
-a Gateway smoke test before upgrading. Shutdown removes the listener and closes
-the runtime. Milo can retain namespace URI slots and type registrations until
+or host libraries. Recheck the dependency versions and run the [Gateway tests](gateway-tests.md)
+before upgrading. Shutdown cancels the permission check, removes the restart
+listener and closes the runtime. Milo can retain namespace URI slots and type registrations until
 server replacement, as described in [the binding lifecycle](binding.md#lifecycle).

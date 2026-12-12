@@ -18,7 +18,7 @@ from asyncua.common.subscription import DataChangeEvent, OpcEvent
 
 import catalog
 import simulation
-from expectations import Vocabulary, decode, entries, instant, local
+from expectations import Vocabulary, decode, entries, instant, local, observations
 from verify import (
     DEFAULT_ENDPOINT,
     document_identity,
@@ -65,6 +65,26 @@ def own_container(project, service, port):
     if bindings.get(internal) != [{"HostIp": "127.0.0.1", "HostPort": str(port)}]:
         raise ValueError(f"Unexpected {service} port binding")
     return entry["Id"]
+
+
+async def fresh_current(url, stamps):
+    """Require fresh native observations from this particular adapter command."""
+    deadline = asyncio.get_running_loop().time() + 8
+    while True:
+        raw = await asyncio.to_thread(download, url, "current")
+        doc = ET.fromstring(raw)
+        emitted = {key: group[-1] for (_, key), group in observations(doc).items()}
+        missing = [
+            key
+            for key, stamp in stamps.items()
+            if key not in emitted
+            or instant(emitted[key].get("timestamp")) != instant(stamp)
+        ]
+        if not missing:
+            return raw, doc.find("{*}Header"), emitted
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"Missing fresh native observations: {missing}")
+        await asyncio.sleep(0.05)
 
 
 async def native(operation, ready=lambda _: True, timeout=15):
@@ -146,16 +166,23 @@ class Transitions:
 
     async def watch(self, status, expected):
         trace = []
-        async with asyncio.timeout(15):
-            async for event in self.subscription:
-                if not isinstance(event, DataChangeEvent):
-                    continue
-                dv = event.data.monitored_item.Value
-                trace.append(
-                    [dv.StatusCode.name, event.value, render(dv.SourceTimestamp)]
-                )
-                if trace[-1][:2] == [status, expected]:
-                    break
+        try:
+            async with asyncio.timeout(15):
+                async for event in self.subscription:
+                    if not isinstance(event, DataChangeEvent):
+                        continue
+                    dv = event.data.monitored_item.Value
+                    trace.append(
+                        [dv.StatusCode.name, event.value, render(dv.SourceTimestamp)]
+                    )
+                    if trace[-1][:2] == [status, expected]:
+                        break
+                else:
+                    raise AssertionError("Voltage subscription closed during delivery")
+        except TimeoutError as error:
+            raise AssertionError(
+                f"{self.scenario} expected voltage {[status, expected]}, got {trace}"
+            ) from error
         self.compare(
             self.item("voltage"),
             "Retained monitored item",
@@ -333,28 +360,15 @@ class Transitions:
         address = simulation.endpoints()["modern"]
         for action in ("patch", "reset"):
             stamp = await asyncio.to_thread(simulation.step, "modern", action)
-            async with asyncio.timeout(10):
-                while True:
-                    data = await asyncio.to_thread(download, address, "current")
-                    root = ET.fromstring(data)
-                    rows = [
-                        e
-                        for e in root.iter()
-                        if e.get("dataItemId") in ("vars", "offsets")
-                    ]
-                    if len(rows) == 2 and all(
-                        instant(e.get("timestamp")) == instant(stamp) for e in rows
-                    ):
-                        break
-                    await asyncio.sleep(0.05)
+            keys = ("vars", "offsets")
+            data, h, emitted = await fresh_current(address, dict.fromkeys(keys, stamp))
             filename = f"cpp-modern-{action}.xml"
             (self.output / filename).write_bytes(data)
-            h = root.find("{*}Header")
             await synchronized(
                 self.w, "modern", int(h.get("instanceId")), int(h.get("nextSequence"))
             )
-            for row in rows:
-                key = row.get("dataItemId")
+            for key in keys:
+                row = emitted[key]
                 node = self.w.client.get_node(
                     self.w.instance(f"agent/modern/device/mtc-modern/item/{key}")
                 )
@@ -651,6 +665,7 @@ class Transitions:
             await asyncio.to_thread(docker, "stop", "-t", "2", identity)
             await wait_value(connected, False)
             await self.watch("BadNoCommunication", None)
+            await self.healthy_peer()
             self.compare(
                 connected, "Loss of communication", False, await connected.read_value()
             )
@@ -671,14 +686,43 @@ class Transitions:
         )
         await self.watch("Good", 19.25)
 
+    async def healthy_peer(self):
+        """Prove the same item ID still advances on a different, live agent."""
+        stamp = await asyncio.to_thread(simulation.send, "modern", "voltage|-4.25")
+        try:
+            body, h, emitted = await fresh_current(
+                simulation.endpoints()["modern"], {"voltage": stamp}
+            )
+            filename = "cpp-peer-current.xml"
+            (self.output / filename).write_bytes(body)
+            obs = emitted["voltage"]
+            await synchronized(
+                self.w, "modern", int(h.get("instanceId")), int(h.get("nextSequence"))
+            )
+            voltage = self.w.client.get_node(
+                self.w.instance("agent/modern/device/mtc-modern/item/voltage")
+            )
+            value = await voltage.read_data_value(raise_on_bad_status=False)
+            self.compare(
+                voltage,
+                "Peer progress during outage",
+                ["Good", float(obs.text), instant(obs.get("timestamp"))],
+                [value.StatusCode.name, value.Value.Value, value.SourceTimestamp],
+                fixture=filename,
+            )
+        finally:
+            await asyncio.to_thread(simulation.step, "modern", "reset")
+
     async def overrun(self):
         self.scenario = "overrun"
-        first = int(
-            ET.fromstring(await native("current")).find("{*}Header").get("nextSequence")
-        )
+        before = ET.fromstring(await native("current"))
+        first = int(before.find("{*}Header").get("nextSequence"))
         await asyncio.to_thread(simulation.step, "behavior", "overrun")
         current = await self.current(
-            lambda root: root.findtext(".//{*}BlockCount") == "2999"
+            lambda root: (
+                int(root.find("{*}Header").get("firstSequence")) > first
+                and root.findtext(".//{*}BlockCount") == "2999"
+            )
         )
         h = current.find("{*}Header")
         self.compare(
@@ -694,6 +738,10 @@ class Transitions:
             2999,
             await self.item("count").read_value(),
         )
+        # The native cursor alone cannot prove the UA follower actually lost
+        # continuity. The existing voltage item must lose and recover quality.
+        await self.watch("BadNoCommunication", None)
+        await self.watch("Good", float(before.findtext(".//{*}Voltage")))
 
 
 async def run(args):
@@ -722,8 +770,8 @@ async def run(args):
     async with Client(args.endpoint) as client:
         model = catalog.build()
         w = Wire(client, await client.get_namespace_array(), Vocabulary(model))
-        capture = provenance(client, model, "cpp-transitions", "standalone")
-        capture["namespaces"] = w.namespaces
+        capture = provenance(client, model, "cpp-transitions", args.host)
+        capture.update(namespaces=w.namespaces, complete=False)
         checks = Transitions(w, args.output)
         body = await native("probe")
         capture["agents"].append(
@@ -750,6 +798,7 @@ async def run(args):
             await checks.replace(False)
             await checks.overrun()
             await checks.restart(identity)
+            capture["complete"] = True
         except Exception as error:
             checks.compare(checks.node(""), "Scenario completed", True, repr(error))
             await asyncio.to_thread(simulation.step, "modern", "reset")
@@ -772,4 +821,5 @@ if __name__ == "__main__":
         "--project", default=os.getenv("COMPOSE_PROJECT_NAME", "mtverify-interop")
     )
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    parser.add_argument("--host", default="standalone")
     asyncio.run(run(parser.parse_args()))

@@ -12,7 +12,9 @@ from xml.etree import ElementTree as ET
 
 from machines import STATIONS, VENDORS, Machine
 
-TARGET = Path(__file__).resolve().parent / "target"
+TARGET = Path(
+    os.getenv("MTC_STATION_DIR") or Path(__file__).resolve().parent / "target"
+)
 ADAPTER_PORT = int(os.getenv("MTC_ADAPTER_PORT", "7878"))
 CONTROL_PORT = int(os.getenv("MTC_CONTROL_PORT", "26509"))
 

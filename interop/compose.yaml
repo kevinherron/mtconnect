@@ -4,7 +4,7 @@ services:
   cpp:
     image: mtconnect/demo:2.8.0.7@sha256:eaf0555732e224f09f37eae071a9d9de7296dcc77d7d500f106e0ffd65668fec
     ports:
-      - "127.0.0.1:15000:5000"
+      - "127.0.0.1:${MTC_CPP_PORT:-15000}:5000"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/assets?count=1 | grep -q '<CuttingTool '"]
       interval: 3s
@@ -15,7 +15,7 @@ services:
     image: trakhound/mtconnect.net-agent:7.2.0@sha256:4a810f47db58830056c093edebdd098689f86a254c80c5a925e25f3140e9d7c8
     depends_on: [adapter]
     ports:
-      - "127.0.0.1:15001:5000"
+      - "127.0.0.1:${MTC_DOTNET_PORT:-15001}:5000"
     volumes:
       - ./dotnet/agent.config.yaml:/app/agent.config.yaml:ro
       - ./dotnet/devices:/app/devices:ro
@@ -29,7 +29,7 @@ services:
     build: ./legacy
     depends_on: [adapter]
     ports:
-      - "127.0.0.1:15002:5000"
+      - "127.0.0.1:${MTC_LEGACY_PORT:-15002}:5000"
     volumes:
       - ./legacy/agent.cfg:/tmp/agent.cfg:ro
       - ./legacy/Devices.xml:/tmp/Devices.xml:ro

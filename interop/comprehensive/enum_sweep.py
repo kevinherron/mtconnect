@@ -47,10 +47,10 @@ async def snapshot(address, planned):
         await asyncio.sleep(0.05)
 
 
-async def sweep(client, agents, output):
+async def sweep(client, agents, output, host="standalone"):
     output.mkdir(parents=True, exist_ok=True)
     model = catalog.build()
-    capture = provenance(client, model, "enum-sweep", "standalone")
+    capture = provenance(client, model, "enum-sweep", host)
     w = Wire(client, await client.get_namespace_array(), Vocabulary(model))
     capture.update(namespaces=w.namespaces, complete=False)
     save(output / "enum-capture.json", capture)
@@ -107,7 +107,7 @@ async def run(args):
         "modern": f"http://127.0.0.1:{args.modern_port}",
     }
     async with Client(args.endpoint) as client:
-        return await sweep(client, agents, args.output)
+        return await sweep(client, agents, args.output, args.host)
 
 
 if __name__ == "__main__":
@@ -120,4 +120,5 @@ if __name__ == "__main__":
             default=urlsplit(simulation.endpoints()[name]).port,
         )
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    parser.add_argument("--host", default="standalone")
     results(asyncio.run(run(parser.parse_args())))
