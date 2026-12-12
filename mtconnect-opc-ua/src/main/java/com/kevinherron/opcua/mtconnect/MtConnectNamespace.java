@@ -21,14 +21,21 @@ public class MtConnectNamespace extends NodeSetNamespace {
   public static final String NAMESPACE_URI = "http://opcfoundation.org/UA/MTConnect/v2/";
 
   private final Set<DataItem> dataItems = ConcurrentHashMap.newKeySet();
+  private boolean updateTypeTrees = true;
 
   private MtConnectNamespace(OpcUaServer server) {
     super(server, NAMESPACE_URI);
 
     // The NodeSet loader refreshes DataTypes and ReferenceTypes. A running server can also have
     // cached its object and variable hierarchies before we arrived.
-    getLifecycleManager().addStartupTask(server::updateObjectTypeTree);
-    getLifecycleManager().addStartupTask(server::updateVariableTypeTree);
+    getLifecycleManager()
+        .addStartupTask(
+            () -> {
+              if (updateTypeTrees) {
+                server.updateObjectTypeTree();
+                server.updateVariableTypeTree();
+              }
+            });
     getLifecycleManager().addShutdownTask(dataItems::clear);
   }
 
@@ -49,6 +56,11 @@ public class MtConnectNamespace extends NodeSetNamespace {
   }
 
   void attach() {
+    attach(true);
+  }
+
+  void attach(boolean updateTypeTrees) {
+    this.updateTypeTrees = updateTypeTrees;
     // JAXB discovers its provider through the thread context loader. A host's lifecycle thread
     // need not have access to the libraries visible to this namespace.
     var thread = Thread.currentThread();

@@ -15,10 +15,13 @@ import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.util.SubscriptionModel;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 
 final class InstanceSpace extends ManagedNamespaceWithLifecycle {
+  private static final int MAX_CACHED_NAMES = 4096;
   final ConditionRefresh refresh;
   private final SubscriptionModel sampling;
   // SubscriptionModel applies callbacks asynchronously. A replacement server needs the current
@@ -26,6 +29,8 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
   private final Set<DataItem> dataItems = ConcurrentHashMap.newKeySet();
   private final Map<NodeId, Set<DataItem>> changes = new ConcurrentHashMap<>();
   private final Set<EventItem> eventItems = ConcurrentHashMap.newKeySet();
+  private final Map<String, QualifiedName> localNames = new ConcurrentHashMap<>();
+  private final Map<String, LocalizedText> englishLabels = new ConcurrentHashMap<>();
 
   InstanceSpace(OpcUaServer server) {
     super(server, MtConnectBinding.NAMESPACE_URI);
@@ -37,6 +42,46 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
     getLifecycleManager().addShutdownTask(dataItems::clear);
     getLifecycleManager().addShutdownTask(eventItems::clear);
     getLifecycleManager().addShutdownTask(changes::clear);
+    getLifecycleManager().addShutdownTask(localNames::clear);
+    getLifecycleManager().addShutdownTask(englishLabels::clear);
+  }
+
+  QualifiedName localName(String text) {
+    QualifiedName cached = localNames.get(text);
+    if (cached != null) {
+      return cached;
+    }
+    QualifiedName created = new QualifiedName(getNamespaceIndex(), text);
+    if (localNames.size() < MAX_CACHED_NAMES) {
+      QualifiedName existing = localNames.putIfAbsent(text, created);
+      if (existing != null) {
+        return existing;
+      }
+    }
+    return created;
+  }
+
+  LocalizedText english(String text) {
+    LocalizedText cached = englishLabels.get(text);
+    if (cached != null) {
+      return cached;
+    }
+    LocalizedText created = LocalizedText.english(text);
+    if (englishLabels.size() < MAX_CACHED_NAMES) {
+      LocalizedText existing = englishLabels.putIfAbsent(text, created);
+      if (existing != null) {
+        return existing;
+      }
+    }
+    return created;
+  }
+
+  boolean hasZeroIntervalItems() {
+    return !changes.isEmpty();
+  }
+
+  boolean hasZeroIntervalItems(NodeId id) {
+    return changes.containsKey(id);
   }
 
   List<DataItem> dataItems() {

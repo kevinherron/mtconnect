@@ -51,7 +51,8 @@ public final class MtConnectBinding implements AutoCloseable {
     }
     namespace = MtConnectNamespace.create(server);
     try {
-      namespace.attach();
+      // AssetModel updates the ObjectType and VariableType trees once for both namespaces.
+      namespace.attach(false);
       space = new InstanceSpace(server);
       space.startup();
       model = new CompanionModel(space, namespace);

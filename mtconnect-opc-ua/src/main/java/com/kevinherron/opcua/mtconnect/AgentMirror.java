@@ -31,6 +31,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   private final AssetInventory assets;
   private Devices probe;
   private boolean closed;
+  private boolean disconnectedNotified;
   private volatile ConnectionState state = ConnectionState.CONNECTING;
   private long generation;
 
@@ -86,6 +87,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
       if (changed
           || assetsDisabled
           || !probe.header().instanceId().equals(devices.header().instanceId())) {
+        disconnectedNotified = false;
         assets.clear();
         if (assetsDisabled) {
           status.inventoryUpdated(0);
@@ -111,6 +113,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     }
     status.synchronizedWith(probe);
     state = ConnectionState.CONNECTED;
+    disconnectedNotified = false;
     graph.resolveAssetTypes(assets);
     requestAssets();
   }
@@ -120,17 +123,17 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     if (closed) {
       return;
     }
-    apply(sample, false);
-    if (sample.observations().stream().anyMatch(o -> o.assetId() != null)) {
+    if (apply(sample, false)) {
       graph.resolveAssetTypes(assets);
       requestAssets();
     }
   }
 
-  private void apply(Streams streams, boolean snapshot) throws IOException {
+  private boolean apply(Streams streams, boolean snapshot) throws IOException {
     try {
-      graph.apply(streams, snapshot);
+      boolean sawAsset = graph.apply(streams, snapshot);
       status.received(streams);
+      return sawAsset;
     } catch (RuntimeException e) {
       throw new IOException("Unable to apply observations for " + id, e);
     }
@@ -141,17 +144,21 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     if (closed) {
       return;
     }
-    if (state != ConnectionState.DISCONNECTED) {
+    boolean transitioning = state != ConnectionState.DISCONNECTED;
+    if (transitioning) {
       logger.warn("MTConnect agent {} disconnected: {}", id, summary(failure));
     }
     logger.debug("Synchronization failure for {}", id, failure);
     generation++;
     state = ConnectionState.DISCONNECTED;
-    status.disconnected();
-    if (graph != null) {
-      graph.disconnected();
+    if (transitioning || !disconnectedNotified) {
+      disconnectedNotified = true;
+      status.disconnected();
+      if (graph != null) {
+        graph.disconnected();
+      }
+      assets.disconnected();
     }
-    assets.disconnected();
   }
 
   // Keep multi-line agent responses and potentially very large XML errors out of warnings.
