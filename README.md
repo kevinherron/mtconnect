@@ -32,8 +32,13 @@ The library coordinates are `com.kevinherron.mtconnect:mtconnect-client:1.0-SNAP
 
 Format Java with `mise exec -- mvn spotless:apply`.
 See the [interoperability guide](interop/README.md) for local agent tests.
+The generated OPC UA model is checked in.
+Only [regeneration and drift checks](docs/maintenance.md) need the private
+generator.
 
 ## License
 
 This project's code is licensed under the [MIT License](LICENSE).
-See [NOTICE](NOTICE) for the source of the XML fixtures.
+The [MTConnect OPC UA NodeSet](mtconnect-opc-ua/src/main/resources/Opc.Ua.MTConnect.NodeSet2.xml)
+retains its OPC Foundation MIT License 1.00. See [NOTICE](NOTICE) for
+third-party license and source information.

@@ -10,7 +10,7 @@
   <packaging>pom</packaging>
 
   <name>MTConnect</name>
-  <description>Read MTConnect agents from Java.</description>
+  <description>Read MTConnect agents from Java and expose their data over OPC UA.</description>
   <url>https://github.com/kevinherron/mtconnect</url>
 
   <licenses>
@@ -23,6 +23,7 @@
 
   <modules>
     <module>mtconnect-client</module>
+    <module>mtconnect-opc-ua</module>
   </modules>
 
   <properties>
@@ -30,11 +31,20 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <mtconnect.root>..</mtconnect.root>
 
+    <milo.version>1.1.8</milo.version>
+    <uanodeset.version>0.5.2</uanodeset.version>
     <junit.version>5.12.1</junit.version>
   </properties>
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>org.eclipse.milo</groupId>
+        <artifactId>milo-bom</artifactId>
+        <version>${milo.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
       <dependency>
         <groupId>org.junit</groupId>
         <artifactId>junit-bom</artifactId>
@@ -77,6 +87,7 @@
             <includes>
               <include>src/main/java/**/*.java</include>
               <include>src/test/java/**/*.java</include>
+              <include>codegen/*.java</include>
               <include>interop/*.java</include>
             </includes>
             <removeUnusedImports/>

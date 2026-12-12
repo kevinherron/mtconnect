@@ -4,6 +4,19 @@ https://github.com/kevinherron/mtconnect
 The MIT License in LICENSE applies to this project's code. Third-party
 components retain their own licenses.
 
+The MTConnect OPC UA NodeSet carries the OPC Foundation MIT License 1.00.
+Its copyright and permission notice are in Opc.Ua.MTConnect.NodeSet2.xml.
+https://github.com/OPCFoundation/UA-Nodeset/tree/latest/MTConnect
+
+The following libraries, when bundled, are distributed under the Eclipse
+Public License 2.0 (https://www.eclipse.org/legal/epl-2.0/). Their source
+code is available from the following repositories.
+
+Eclipse Milo        https://github.com/eclipse-milo/milo
+UA NodeSet          https://github.com/digitalpetri/uanodeset
+Netty Channel FSM   https://github.com/digitalpetri/netty-channel-fsm
+Strict Machine      https://github.com/digitalpetri/strict-machine
+
 Test data and specification sources
 
 The MTConnect 2.0 XML fixtures in mtconnect-client/src/test/resources
