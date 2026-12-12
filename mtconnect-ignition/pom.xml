@@ -6,7 +6,7 @@
   <parent>
     <groupId>com.kevinherron.mtconnect</groupId>
     <artifactId>mtconnect</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>0.1.0-SNAPSHOT</version>
   </parent>
 
   <artifactId>mtconnect-ignition</artifactId>
@@ -20,8 +20,6 @@
   </modules>
 
   <properties>
-    <!-- Ignition's version parser requires major.minor.revision. -->
-    <ignition-module.version>1.0.0-SNAPSHOT</ignition-module.version>
     <ignition-sdk.version>8.3.11</ignition-sdk.version>
     <opc-ua-gateway.version>10.3.11</opc-ua-gateway.version>
   </properties>

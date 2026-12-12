@@ -6,7 +6,7 @@
   <parent>
     <groupId>com.kevinherron.mtconnect</groupId>
     <artifactId>mtconnect-ignition</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>0.1.0-SNAPSHOT</version>
   </parent>
 
   <artifactId>mtconnect-ignition-build</artifactId>
@@ -58,7 +58,7 @@
           <moduleId>com.kevinherron.mtconnect-driver</moduleId>
           <moduleName>${project.parent.name}</moduleName>
           <moduleDescription>${project.parent.description}</moduleDescription>
-          <moduleVersion>${ignition-module.version}</moduleVersion>
+          <moduleVersion>${project.version}</moduleVersion>
           <requiredIgnitionVersion>${ignition-sdk.version}</requiredIgnitionVersion>
 
           <depends>

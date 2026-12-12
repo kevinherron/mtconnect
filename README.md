@@ -92,7 +92,7 @@ four saved XML responses.
 
 To install just the Java library and its parent POM in your local Maven
 repository, run `mise exec -- mvn -pl mtconnect-client -am clean install`.
-The library coordinates are `com.kevinherron.mtconnect:mtconnect-client:1.0-SNAPSHOT`.
+The library coordinates are `com.kevinherron.mtconnect:mtconnect-client:0.1.0-SNAPSHOT`.
 Use `mtconnect-core` or `mtconnect-opc-ua` in place of `mtconnect-client`
 to include the corresponding Milo integration.
 

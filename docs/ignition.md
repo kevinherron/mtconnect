@@ -33,8 +33,7 @@ unzip -l mtconnect-ignition/build/target/MTConnect-Driver-unsigned.modl
    [module installation procedure](https://www.docs.inductiveautomation.com/docs/8.3/getting-started/installing-and-upgrading/installing-or-upgrading-a-module)
    to upload the `.modl`. Review any trust prompts and verify that **MTConnect Driver**
    is running. The module ID is `com.kevinherron.mtconnect-driver`. The
-   module version is `1.0.0-SNAPSHOT`. Ignition requires three numeric
-   components, so it differs from the Maven project version.
+   module uses the Maven project version, currently `0.1.0-SNAPSHOT`.
 
 ## Configure an agent
 
