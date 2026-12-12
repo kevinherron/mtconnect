@@ -41,6 +41,12 @@ the specification requirement. The project makes no certification claim.
 | Metadata | Mandatory | Expose typed properties, constraints, filters, compositions, source links, descriptions and sensor channels. |
 | Engineering units | Mandatory | Apply Tables 10 and 11 for unit codes, labels and descriptions. Publish EURange for bounded scalar values. |
 
+The [mapping suite](../interop/comprehensive/README.md) scores selected
+requirements independently of the conformance levels above. A passing run
+can include ambiguous requirements and unsupported cases. For example, the
+binding publishes `SignificantDigits` but cannot infer `ValuePrecision` from
+it. See [how to interpret a run](../interop/comprehensive/CATALOG.md#reading-a-run).
+
 ## Asset mapping
 
 The [structured inventory](binding.md#structured-assets) is a project extension.
@@ -51,24 +57,28 @@ Field names below follow XML. The binding capitalizes standard attribute names
 for Properties and uses String for identifiers, free text and vocabulary
 tokens unless indicated. It does not synthesize missing optional fields.
 
-| Native scope | UA representation |
-| --- | --- |
-| All assets | AssetId, AssetType, Timestamp (DateTime), DeviceUuid, Hash, Xml, Description, Model, SerialNumber, Station, Manufacturers (String array split on commas), Removed (Boolean when present). The inventory omits removed assets. |
-| CuttingTool, CuttingToolArchetype | ToolId, CuttingToolDefinition with Format and content, LifeCycle. A tool can carry CuttingToolArchetypeReference with Source and a local HasMTReference. |
-| LifeCycle | CutterStatus (String array), ReconditionCount and MaximumCount (UInt32), ProgramToolGroup, ProgramToolNumber, ConnectionCodeMachineSide, Location, ToolLife, ProcessSpindleSpeed (rpm), ProcessFeedRate (mm/s), CuttingItems, Measurements. Location has Type, signed Int32 overlaps, Turret, ToolMagazine, ToolRack, ToolBar and AutomaticToolChanger. |
-| CuttingItems and CuttingItem | Count (UInt32), Indices, ItemId, Grade, Manufacturers (String array), Description, Locus, CutterStatus, ProgramToolGroup, ProgramToolNumber, ItemLife and Measurements. A range of indices describes one item entry. |
-| ToolLife, legacy CuttingToolLife and ItemLife | MTToolLifeType (Double), Type, CountDirection, Initial, Limit, Warning (last three Double). Minutes and wear use minutes and millimeters respectively. PART_COUNT is unitless. |
-| Tool and item measurements | MTMeasurementType (Double), Code, Units, NativeUnits, SignificantDigits (Int32), Minimum, Maximum, Nominal (Double). Standard geometry uses mm, angles and orientation use degrees, tool Weight uses grams. Includes the earlier spellings of IncribedCircleDiameter and CuttingReferencePoiint. |
-| RawMaterial | Name, ContainerType, ProcessKind, Form, HasMaterial (Boolean), ManufacturingDate, FirstUseDate, LastUseDate (DateTime). Initial and current volumes (Double, mm³), dimensions (Double array, one to three mm values), quantities (UInt32). Material has ID, name, type, lot, manufacturer, date and codes. |
-| FileArchetype, File | Name, MediaType, ApplicationCategory, ApplicationType, FileProperties by name, FileComments by timestamp (DateTime). File adds Size (UInt64 bytes), VersionId, State, FileLocation with Href and qualified XLink attributes, Signature, PublicKey, Destinations, CreationTime and ModificationTime (DateTime). No file transfer. |
-| QIFDocumentWrapper | QifDocumentType and QIFDocument Object. Project the embedded document generically without assigning QIF-specific types. |
-| ComponentConfigurationParameters | ParameterSets by name, Parameters by identifier, name, units and String Value. Minimum, Maximum and Nominal are Double. Attribute encodings use MinimumAttribute, MaximumAttribute and NominalAttribute to distinguish them from elements. |
-| Fixture, Pallet | IDs, numbers (Int32), pallet Type, ClampingMethod, MountingMethod, manufacture, calibration and inspection dates (DateTime). Weight, Height, Width, Length, Swing and Loaded variants use Double with reported units. |
-| Part, PartArchetype | Family, Drawing, Revision. Part adds NativeId, part, unique and group identifiers with type, step reference and timestamp (DateTime). Archetypes group customers with ID, name, address and description. |
-| Process, ProcessArchetype | Revision, targets, routing or routings, steps, activity groups and activities. IDs, precedence (Int32), sequence (UInt64), optional flags (Boolean), StartTime (DateTime), Duration (Double). Target requirement entries and cells use generic mapping. |
-| Task, TaskArchetype | TaskType, collaborators and coordinator. TaskState, parent and archetype IDs and nested tasks on Task. Priority (Int32), targets and subtask references with group, order (Int32), parallel and optional flags (Boolean) on the archetype. |
-| Unknown assets, Configuration and nested extensions | MTAssetType for unknown roots. Recursively map Objects, leaf String Variables and qualified attribute Properties. Keep direct mixed text, repeats and empty elements. No lexical numeric inference. |
-| XML-only detail | Interleaving of mixed content, content omitted by [expansion limits](binding.md#resource-limits) and original lexical forms of converted values remain in Xml. No second serialized copy of QIF or tool definitions. |
+The last column distinguishes in-memory JUnit tests, a Milo client over
+loopback TCP and the independent Python OPC UA checks. Each covers selected
+fields in that row. The [test details](#asset-verification) describe their scope.
+
+| Native scope | UA representation | Verification |
+| --- | --- | --- |
+| All assets | AssetId, AssetType, Timestamp (DateTime), DeviceUuid, Hash, Xml, Description, Model, SerialNumber, Station, Manufacturers (String array split on commas), Removed (Boolean when present). The inventory omits removed assets. | JUnit, TCP, Python |
+| CuttingTool, CuttingToolArchetype | ToolId, CuttingToolDefinition with Format and content, LifeCycle. A tool can carry CuttingToolArchetypeReference with Source and a local HasMTReference. | JUnit for both, TCP and Python for tools |
+| LifeCycle | CutterStatus (String array), ReconditionCount and MaximumCount (UInt32), ProgramToolGroup, ProgramToolNumber, ConnectionCodeMachineSide, Location, ToolLife, ProcessSpindleSpeed (rpm), ProcessFeedRate (mm/s), CuttingItems, Measurements. Location has Type, signed Int32 overlaps, Turret, ToolMagazine, ToolRack, ToolBar and AutomaticToolChanger. | JUnit, Python |
+| CuttingItems and CuttingItem | Count (UInt32), Indices, ItemId, Grade, Manufacturers (String array), Description, Locus, CutterStatus, ProgramToolGroup, ProgramToolNumber, ItemLife and Measurements. A range of indices describes one item entry. | JUnit, Python |
+| ToolLife, legacy CuttingToolLife and ItemLife | MTToolLifeType (Double), Type, CountDirection, Initial, Limit, Warning (last three Double). Minutes and wear use minutes and millimeters respectively. PART_COUNT is unitless. | JUnit, TCP, Python including Publish |
+| Tool and item measurements | MTMeasurementType (Double), Code, Units, NativeUnits, SignificantDigits (Int32), Minimum, Maximum, Nominal (Double). Standard geometry uses mm, angles and orientation use degrees, tool Weight uses grams. Includes the earlier spellings of IncribedCircleDiameter and CuttingReferencePoiint. | JUnit and recorded Mazak tools over UA |
+| RawMaterial | Name, ContainerType, ProcessKind, Form, HasMaterial (Boolean), ManufacturingDate, FirstUseDate, LastUseDate (DateTime). Initial and current volumes (Double, mm³), dimensions (Double array, one to three mm values), quantities (UInt32). Material has ID, name, type, lot, manufacturer, date and codes. | JUnit, Python for Form |
+| FileArchetype, File | Name, MediaType, ApplicationCategory, ApplicationType, FileProperties by name, FileComments by timestamp (DateTime). File adds Size (UInt64 bytes), VersionId, State, FileLocation with Href and qualified XLink attributes, Signature, PublicKey, Destinations, CreationTime and ModificationTime (DateTime). No file transfer. | JUnit |
+| QIFDocumentWrapper | QifDocumentType and QIFDocument Object. Project the embedded document generically without assigning QIF-specific types. | JUnit |
+| ComponentConfigurationParameters | ParameterSets by name, Parameters by identifier, name, units and String Value. Minimum, Maximum and Nominal are Double. Attribute encodings use MinimumAttribute, MaximumAttribute and NominalAttribute to distinguish them from elements. | JUnit for both agent and XSD layouts |
+| Fixture, Pallet | IDs, numbers (Int32), pallet Type, ClampingMethod, MountingMethod, manufacture, calibration and inspection dates (DateTime). Weight, Height, Width, Length, Swing and Loaded variants use Double with reported units. | JUnit |
+| Part, PartArchetype | Family, Drawing, Revision. Part adds NativeId, part, unique and group identifiers with type, step reference and timestamp (DateTime). Archetypes group customers with ID, name, address and description. | JUnit |
+| Process, ProcessArchetype | Revision, targets, routing or routings, steps, activity groups and activities. IDs, precedence (Int32), sequence (UInt64), optional flags (Boolean), StartTime (DateTime), Duration (Double). Target requirement entries and cells use generic mapping. | JUnit |
+| Task, TaskArchetype | TaskType, collaborators and coordinator. TaskState, parent and archetype IDs and nested tasks on Task. Priority (Int32), targets and subtask references with group, order (Int32), parallel and optional flags (Boolean) on the archetype. | JUnit |
+| Unknown assets, Configuration and nested extensions | MTAssetType for unknown roots. Recursively map Objects, leaf String Variables and qualified attribute Properties. Keep direct mixed text, repeats and empty elements. No lexical numeric inference. | JUnit for collisions, changes of shape, identity and cleanup |
+| XML-only detail | Interleaving of mixed content, content omitted by [expansion limits](binding.md#resource-limits) and original lexical forms of converted values remain in Xml. No second serialized copy of QIF or tool definitions. | JUnit and XML fingerprint comparisons |
 
 Explicit `units` override measurement defaults. The binding maps known units
 to namespace-zero `EngineeringUnits` (EUInformation) and retains any unknown
@@ -84,6 +94,20 @@ for the complete measurement vocabulary.
 uses native XML and Milo in memory. [ServerIT](../mtconnect-server/src/test/java/com/kevinherron/mtconnect/server/ServerIT.java)
 uses a loopback HTTP source and Milo TCP client for read-only access, monitored
 changes, partial inventory, agent failure, restart, removal and re-addition.
+The [independent Python client](../interop/comprehensive/VERIFIER.md) compares
+native XML with the standalone server and tests a retained EM-12 subscription
+in the [isolated simulation](../interop/comprehensive/README.md). Two further
+standalone replays checked all 66 tools in each of the 2.0 fixture and the 2.3
+demo capture, including both directions of the device references.
+
+On a separate Ignition 8.3.11 Gateway with Milo 1.1.7, Quick Client browsed
+and subscribed to the mill's EM-12 counter. The read-only verifier passed
+1,828 comparisons on the held mill. An external client also verified the
+Double type, engineering units, thresholds, rejection of an anonymous write,
+source timestamps and quality transitions through modification, removal,
+re-addition, HTTP failure and recovery on one monitored item. This Gateway
+check covered one simulated tool. It did not exercise Designer, history,
+alarming or the entire standalone simulation.
 
 ## Known limits and interpretation
 
@@ -102,3 +126,16 @@ changes, partial inventory, agent failure, restart, removal and re-addition.
   `MultiStateDiscreteType`. The [Ignition driver](ignition.md#browse-and-monitor)
   leaves server-wide condition refresh to the host. Neither application provides
   alarm acknowledgement or history.
+
+See the [mapping decisions](../interop/comprehensive/DECISIONS.md) for examples
+and the [catalog](../interop/comprehensive/CATALOG.md) for discrepancies in
+published classes and enum labels.
+
+## How to check a mapping
+
+Run the [build and fixture tests](../README.md#build-and-test) for parser,
+model and server regressions. Use the [read-only verifier](../interop/comprehensive/VERIFIER.md)
+to compare a stationary agent with either host. The [isolated simulation](../interop/comprehensive/README.md)
+also checks subscriptions, changing assets and recovery. Its
+[coverage checks](../interop/comprehensive/CATALOG.md#detect-regressions)
+distinguish a published type from a live instance and a matching observation.

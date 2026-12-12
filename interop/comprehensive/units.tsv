@@ -1,0 +1,33 @@
+page	token	code	id	display	description
+38	AMPERE	AMP	4279632	A	Amps
+38	CELSIUS	CEL	4408652	°C	Degrees Celsius
+38	COUNT				Unitless
+38	DECIBEL	2N	12878	dB	Sound Level
+38	DEGREE	DD	17476	°	degree [unit of angle]
+38	DEGREE/SECOND	E96	4536630	°/s	Angular degrees per second
+38	DEGREE/SECOND^2	M45	5059637	°/s²	Angular acceleration in degrees per second squared
+38	HERTZ	HTZ	4740186	Hz	Frequency measured in cycles per second
+38	JOULE	JOU	4869973	J	A measurement of energy.
+38	KILOGRAM	KGM	4933453	kg	kilogram
+38	LITER	LTR	5002322	l	Litre
+38	LITER/SECOND	G51	4666673	l/s	Litre per second
+38	MICRO_RADIAN	B97	4340023	µrad	microradian - Measurement of Tilt
+38	MILLIMETER	MMT	5066068	mm	millimetre
+38	MILLIMETER/SECOND	C16	4403510	mm/s	millimetre per second
+38	MILLIMETER/SECOND^2	M41	5059633	mm/s²	Acceleration in millimeters per second squared
+38	MILLIMETER_3D	MMT	5066068	mm(R³)	A point in space identified by X, Y, and Z coordinates.
+38	NEWTON	NEW	5129559	N	Force in Newtons
+38	NEWTON_METER	NU	20053	N·m	Torque, a unit for force times distance.
+38	OHM	OHM	5195853	Ω	Measure of Electrical Resistance
+38	PASCAL	PAL	5259596	Pa	Pressure in Newtons per square meter
+38	PASCAL_SECOND	C65	4404789	Pa·s	Measurement of Viscosity
+38	PERCENT	P1	20529	%	Percent
+38	PH	Q30	5321520	pH	pH (potential of Hydrogen) - A measure of the acidity or alkalinity of a solution
+38	REVOLUTION/MINUTE	RPM	5394509	r/min	revolutions per minute
+38	SECOND	SEC	5457219	s	second [unit of time]
+39	SIEMENS/METER	D10	4469040	S/m	siemens per metre - A measurement of Electrical Conductivity
+39	VOLT	VLT	5655636	V	volt
+39	VOLT_AMPERE	D46	4469814	VA	volt - ampere
+39	VOLT_AMPERE_REACTIVE		-1	VAR	Volt-Ampere Reactive (VAR)
+39	WATT	WTT	5723220	W	watt
+39	WATT_SECOND	J55	4863285	W·s	Measurement of electrical energy, equal to one Joule

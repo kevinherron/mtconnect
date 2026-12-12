@@ -98,7 +98,8 @@ to include the corresponding Milo integration.
 
 ## Contributing
 
-Format Java with `mise exec -- mvn spotless:apply`. The
+See [AGENTS.md](AGENTS.md) for module boundaries, focused builds and test
+conventions. Format Java with `mise exec -- mvn spotless:apply`. The
 [interoperability guide](interop/README.md) covers local simulators and
 checks against a running server. The generated OPC UA model is checked in.
 Only [regeneration and drift checks](docs/maintenance.md) need the private

@@ -1,0 +1,105 @@
+id|unit|doc|page|ref|lines|title|checks|targets|disposition|note
+model|base|base|200|§10.2.1|2799–2800|Expose the published base model|Published node,Published references,Published EnumStrings,Enumeration fields,Structure fields
+mandatory|base|base|95|§9.3.6, Table 61|2008–2010|Create mandatory instance declarations, including the inherited ones|Mandatory properties,Instance declaration
+namespace|base|base|202|§10.3, Table 312|2810–2816|Resolve the model namespace from the runtime URI table|Published node||ambiguous|The printed URI ends in /2.0/. The XML ModelUri and namespace table both use /v2/. Use the latter to resolve identifiers.
+namespace-metadata|base|base|200|§10.1, Table 309|2784–2793|Retain the published NamespaceMetadata object|Published node|3630,3632|ambiguous|The embedded object's URI ends in /2.0/ and differs from the XML model URI.
+property-namespace|metadata|base|202|§10.3|2810–2814|Preserve the defining namespace of each standard property BrowseName|EngineeringUnits declaration,XmlId declaration
+probe-namespaces|base|base|39|§8.3.5.1|953–959|Resolve extension namespaces from the probe document|Probe namespaces
+stream-namespaces|base|base|59|§8.4.1|1439–1442|Register additional stream namespaces|Stream namespaces
+type-case|base|base|31|§8.3.1|755–758|Use Pascal case for names and keep PH capitalized|BrowseName|2307
+properties|metadata|base|32|§8.3.1|777–782|Convert lower camel case XML attributes to UA property names|NativeName,Name
+extensions|class|base|32|§8.3.1|789–793|Represent vendor event values as strings without a vendor vocabulary|Extended event
+device-type|device|base|33|§8.3.2|815–818|Use the device name and MTDeviceType at the root|BrowseName,HasTypeDefinition|2015
+device-ids|device|base|40|§8.3.5.2|971–976|Preserve device name, UUID and identifier|Name,Uuid,XmlId|2015
+tree|device|base|75|§9.1.3, Table 16|1849–1854|Recreate the nested component hierarchy below each device|Organizes
+folders|device|base|30|§8.1.1|711–715|Create Components and Compositions folders without parent prefixes|Organizes,BrowseName
+component-type|device|base|34|§8.3.2|820–825|Reuse a single component ObjectType per qualified XML element|HasTypeDefinition
+component-name|device|base|34|§8.3.2|826–831|Append the name in brackets to axes and duplicate component names|BrowseName|2110,2132
+description|metadata|base|40|§8.3.5.2|986–990|Expose description text in Data and retain manufacturer, model and serial number|Data,Manufacturer,Model,SerialNumber|2053
+composition-type|metadata|base|75|§9.1.4, Table 17|1855–1860|Use MTCompositionType and preserve the source token in MTTypeName|HasTypeDefinition,MTTypeName|2067
+composition-name|metadata|base|34|§8.3.2|832–841|Use the composition type in Pascal case and bracket names for duplicates|BrowseName|2067
+composition-link|metadata|base|197|§9.12.3, Table 305|2751|Link compositionId to the exact composition via HasMTComposition|HasMTComposition
+reference|metadata|base|197|§9.12.4, Table 306|2752|Resolve component and data item references with HasMTReference|HasMTReference
+source-link|metadata|base|197|§9.12.5|2753–2754|Link the measured item or component with HasMTSource|HasMTSource,Resolve source by ID
+source-data|metadata|base|96|§9.3.6.1|2015|Map the Source text to SourceData|SourceData
+configuration|metadata|base|54|§8.3.5.7|1326–1332|Expose sensor firmware and calibration information|FirwareVersion,CalibrationDate|2046||The published property spells firmware as FirwareVersion.
+channels|metadata|base|72|§9.1.1, Table 14||Expose individual sensor channels|HasTypeDefinition|2059
+availability|availability|base|131|§9.7.3|2298–2300|Include an availability item for each configured device|Device availability|2149
+availability-value|availability|base|132|§9.7.3.1, Table 130|2301–2302|Map AVAILABLE to the published index|Value,EnumStrings|2149
+asset-type|assets|base|35|§8.3.3|858–859|Select MTAssetEventType for changes and removals|HasTypeDefinition|2621
+asset-changed|assets|base|41|§8.3.5.3|1012–1015|Represent the last changed asset|Value|2405
+asset-removed|assets|base|41|§8.3.5.3|1012–1015|Represent the last removed asset|Value|2407
+asset-structure|assets|base|91|§9.3.1, Table 56|1983–1984|Decode both AssetId and AssetType from AssetEventDataType|Value,DataType,Binary encoding|2618
+inventory|assets|base|30|§8.2|734–740|Keep the additional inventory synchronized with asset replacements|Asset replacement,Active asset XML,Removal invalidates the old NodeId||extension|Part 1 defers the asset model. The device-to-asset reference and inventory are gateway policies.
+item-link|device|base|41|§8.3.5.3|1015–1024|Attach each item to its owning component with HasComponent|HasComponent
+sample-type|base|base|35|§8.3.3|852–855|Use MTSampleType for ordinary scalar samples|HasTypeDefinition|2429
+string-type|base|base|35|§8.3.3|866–868|Select MTStringEventType for string events|HasTypeDefinition|2433
+numeric-type|base|base|35|§8.3.3|869–871|Select MTNumericEventType for numeric events|HasTypeDefinition|2438
+enum-type|base|base|35|§8.3.3|872–880|Resolve the controlled vocabulary through the class EnumStrings property|HasTypeDefinition,EnumStrings|2626
+enum-base|base|base|94|§9.3.5, Table 60||Derive MTControlledVocabEventType from MultiStateDiscreteType|Published references|2626|ambiguous|Table 60 and the NodeSet agree on i=2376. Lines 1541–1546 and 1998–2000 describe MultiStateValueDiscreteType.
+enum-index|base|base|62|§8.4.5|1541–1551|Resolve a label to its declared numeric field, including noncontiguous values|Value,EnumValues|2626||InterfaceStateDataType has no field 3. Ordinal position would give the wrong indexes for NOT_READY and READY.
+enum-text|metadata|base|94|§9.3.5, Table 60||Expose the current label in companion ValueAsText|ValueAsText|2626
+enum-fallback|base|base|35|§8.3.3|881–882|Select the string variable type for unknown event classes|Extended event,HasTypeDefinition
+class|class|base|35|§8.3.3|883–887|Reference the published class and retain the type token in MTTypeName|HasMTClassType,MTTypeName
+subclass|class|base|36|§8.3.3|888–891|Reference the published subclass and retain MTSubTypeName|HasMTSubClassType,MTSubTypeName
+class-hierarchy|class|base|112|§9.5.1, Table 82|2158–2160|Derive MTDataItemClassType from BaseConditionClassType|Published references|2425
+cutting-tool-class|class|base|112|§9.5.1, Table 82||Account for the printed CuttingToolClassType child|||ambiguous|Table 82 names this subtype without a section. No corresponding ObjectType exists in the NodeSet.
+duplicate-message|class|base|113|§9.5.2, Table 83||Account for the second message class|HasMTClassType|2427|ambiguous|Only MessageClassType at i=2403 follows the §8.3.3 class naming rule for MESSAGE. The duplicate i=2427 remains in the denominator.
+length-subclass|class|base|193|§9.11.65|2730–2731|Link LENGTH with subtype USEABLE to UasbleSubClassType|HasMTSubClassType|2604||The native 1.4 text and later schemas use USEABLE. The 1.4 schema omits it.
+item-name|metadata|base|36|§8.3.3|892–904|Compose the name from the referenced composition type, subtype and item type|BrowseName
+representation-name|metadata|base|36|§8.3.3|905–909|Append nondefault representation to the item name|BrowseName
+statistic-name|metadata|base|36|§8.3.3|910–914|Prepend the statistic to the item name|BrowseName
+duplicate-name|metadata|base|36|§8.3.3|915–920|Append bracketed item names to identical siblings|BrowseName
+condition-name|condition|base|37|§8.3.3|923–927|Append Condition before disambiguating sibling names|BrowseName|2660
+sample-value|base|base|60|§8.4.3|1498–1503|Translate valid sample text to Double with Good status and original source time|Value,StatusCode,SourceTimestamp,ServerTimestamp,VariantType|2429
+event-value|base|base|61|§8.4.4|1515–1518|Preserve event text or numeric value, time and status|Value,StatusCode,SourceTimestamp,ServerTimestamp,VariantType|2433,2438
+counter|base|base|61|§8.4.4|1534–1536|Convert PartCount to Int32|DataType,Value|2355
+unavailable|base|base|60|§8.4.2|1475–1477|Translate UNAVAILABLE to Bad_NotConnected|Unavailable status
+discrete|base|base|60|§8.4.2|1468–1474|Preserve individual DISCRETE observations, including identical values|Discrete timestamps
+reset|metadata|base|97|§9.3.7.1|2025–2028|Set ResetTriggeredReason and status bit 14 on a reset|ResetTriggeredReason
+rate|metadata|base|69|§8.5|1771–1778|Use observation sampleRate in hertz and fall back to the probe rate|SampleRate
+series|base|base|70|§8.5|1816–1819|Deliver one UA update per series entry|Series timestamps
+timing|base|base|70|§8.5|1820–1825|Place the final point at the input timestamp and count backwards|Timestamp spacing||ambiguous|Equation 2 shifts the first sample one interval early. The reverse-index rule on lines 1823–1825 agrees with native 1.4 Part 3 p. 23.
+constraints|metadata|base|93|§9.3.4, Table 59|1993–1996|Preserve allowable values or minimum, maximum and nominal constraints|Values,Minimum,Maximum,Nominal
+constant|metadata|base|46|§8.3.5.5|1138–1147|Use Uncertain_SubstituteValue for a missing single constrained enum|Single constraint
+period|metadata|base|54|§8.3.5.7|1321–1325|Expose the period filter|PeriodFilter
+minimum-delta|metadata|base|97|§9.3.7.1|2023–2024|Expose the minimum delta filter|MinimumDeltaFilter
+representation|metadata|base|96|§9.3.6.1, Table 63||Encode the declared representation with the published indexes|Representation
+coordinate|metadata|base|97|§9.3.7.1, Table 65||Use the correct coordinate system enumeration|CoordinateSystem
+statistics|metadata|base|98|§9.3.7.1, Table 68|2035|Encode the configured statistic using MTStatisticType|Statistic
+precision|metadata|base|98|§9.3.7.1|2033–2034|Derive ValuePrecision from SignificantDigits|ValuePrecision||ambiguous|A significant-digit count cannot determine fixed decimal places across magnitudes (OPC UA Part 8 §5.3.1). Preserve SignificantDigits and leave this conversion open.
+digits|metadata|base|96|§9.3.7, Table 64|2016–2019|Preserve SignificantDigits as Int16|SignificantDigits
+unit|units|base|37|§8.3.4|932–937|Use the UN/CEFACT namespace and prescribed EUInformation fields|EngineeringUnits
+count|units|base|37|§8.3.4|932–935|Omit EUInformation for the unitless COUNT event|COUNT units
+range|units|base|47|§8.3.5.5|1155–1163|Populate EURange from both scalar bounds|EURange
+vector-type|vector|base|35|§8.3.3|852–855|Map PATH_POSITION to MTThreeSpaceSampleType|HasTypeDefinition|2305
+vector-value|vector|base|107|§9.3.16, Table 77|2077–2083|Decode X, Y and Z as three Doubles|DataType,Value,Binary encoding|2637
+vector-nan|vector|base|107|§9.3.16.1|2080–2083|Represent an absent coordinate by NaN|Missing coordinate
+vector-unit|vector|base|37|§8.3.4|938–943|Use MMT for MILLIMETER_3D|EngineeringUnits|2305
+vector-series|vector|base|69|§8.5|1810–1813|Handle a series of coordinate triples|Vector series||unsupported|The scalar series expansion has no defined vector framing in this companion edition.
+message-type|message|base|100|§9.3.10, Table 71||Maintain the last message in an MTMessageType variable|HasTypeDefinition,Value|2471
+message-body|message|base|107|§9.3.15, Table 76|2076|Decode optional NativeCode and mandatory Text in field order|DataType,Value,Binary encoding|2653
+message-event|message|base|68|§8.4.7|1761–1769|Emit MTMessageEventType events sourced from the variable|Message fields
+branches|branches|errata|2|§2, Mantis 4883||Retire the optional native code to BranchId mapping|||superseded|Amendment 1 replaces §§8.4.6 and 9.4. Track distinct activations by ConditionId.
+condition-type|condition|amend|13|§9.4.2|371–377|Instantiate an MTConditionType metadata object per condition item|HasTypeDefinition|2660
+condition-source|condition|base|48|§8.3.5.5|1168–1174|Connect measured input to condition with HasCondition and component to input with HasEventSource|HasCondition,HasEventSource
+notification|condition|base|48|§8.3.5.5|1175–1179|Provide a notifier chain back through the component hierarchy|HasNotifier
+condition-id|condition|amend|3|§8.4.6.1|169–178|Use separate ConditionIds and names for concurrent activations|Condition fields,Condition refresh
+condition-state|condition|amend|11|§9.4.1|335–339|Activate and retain warnings and faults at severity 500 and 1000|Condition fields
+condition-clear|condition|amend|3|§8.4.6.1|178–183|Deactivate a coded activation and clear Retain|Condition fields
+condition-refresh|condition|amend|10|§9.4|319–328|Recover the full set of retained active events on refresh|Condition refresh||extension|Refresh exercises UA Part 9 delivery. The amendment defines the active set.
+condition-node|condition|amend|11|§9.4.1|345–348|Use the metadata object as SourceNode and its BrowseName as SourceName|Condition fields
+condition-origin|condition|amend|12|§9.4.1.1|350–351|Use the originally measured item identifier for a sourced condition|Source DataItemId|||Compare native 1.4 Part 2 §7.2.3.1 p. 64. SourceNode still identifies the condition object.
+condition-disabled|condition|amend|4|§8.4.6.1, Table 12||Preserve message and comment while disabling explicit Unavailable with Bad_NotConnected|Explicit Unavailable
+condition-native|condition|amend|12|§9.4.1.1|353–365|Preserve supplied native code, native severity and qualifier|Condition fields|||Table 13 includes codes on outgoing clears. Clearing address-space state and identifying a deactivation event are separate concerns.
+condition-recovery|condition|amend|11|§9.4.1|340–344|Reconcile retained activations when the current condition set changes|Restored condition
+jog-subclass|class|base|179|§9.11.22, Table 254|2622–2625|Link native JOG to the published JobSubClassType|HasMTSubClassType|2518||The definition matches PATH_FEEDRATE_OVERRIDE with subtype JOG in native 1.4 Part 2 p. 88.
+clock-time|class|base|118|§9.6.9, Table 92|2185–2186|Represent a CLOCK_TIME sample as a numerical value|Value|2279|ambiguous|Native 1.4 requires ISO 8601 time text. Modern CLOCK_TIME is an event. Its class link cannot prove the numeric sample path.
+condition-event-id|condition|amend|4|§8.4.6.1, Table 12||Generate a distinct EventId on each condition transition|Distinct EventId
+condition-severity|condition|amend|4|§8.4.6.1, Table 12||Preserve LastSeverity and send an empty BranchId|Condition fields
+condition-comment|condition|amend|4|§8.4.6.1, Table 12||Copy condition text to Message and Comment|Condition fields
+condition-device|condition|amend|4|§8.4.6.1, Table 12||Use the device name for ClientUserId|Condition fields
+condition-all|condition|amend|3|§8.4.6.1|178–183|Clear all active conditions on uncoded Normal|Uncoded clear
+condition-transient|condition|amend|11|§9.4.1|347–348|Keep individual event instances out of the address space|Condition event absent
+vector-range|vector|base|37|§8.3.4|938–943|Omit scalar EURange on a three-space sample|EURange absent|2641
+range-partial|units|base|47|§8.3.5.5|1159–1163|Omit EURange when either bound is missing|EURange absent|2429

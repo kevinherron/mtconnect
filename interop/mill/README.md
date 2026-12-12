@@ -68,7 +68,8 @@ Use `--output PATH` to save a separate run. The read check skips
 because the conversion from significant digits is unresolved.
 The recorder subscribes to events, PartCount and AverageTemperatureTimeSeries,
 advances the fixture, compares notifications with HTTP responses and restores
-the initial state.
+the initial state. The [read-only verifier](../comprehensive/VERIFIER.md#read-only-comparison-for-either-host)
+also works against the stationary mill alone.
 
 ## Step through the fixture manually
 

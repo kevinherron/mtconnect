@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Only the staged application lives under the new desktop mount.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+ui="$here/../desktop/run-ui"
+nova="${NOVA_HOME:-$here/../target/nova}"
+sandbox="$here/target/nova-desktop"
+mkdir -p "$sandbox"
+cd "$sandbox"
+printf '%s\n' '{"name":"mtconnect-verification"}' > ui-sandbox.json
+if [[ "${1:-}" == launch ]]; then
+  stage="$(mktemp -d stage.XXXXXX)"
+  cp -R "$nova/nova-app/build/sandbox/." "$stage"
+  "$ui" up --image java-25 --size 1440x900
+  "$ui" app start nova --plugins "$stage/plugins" -- \
+      bash -c 'd="$(mktemp -d)" && NOVA_DATA_DIR="$d" exec "$1"' _ "$stage/app/bin/nova-app"
+  exec "$ui" watch
+fi
+exec "$ui" "$@"

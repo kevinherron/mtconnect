@@ -10,6 +10,9 @@ can download Python packages.
 | Check the Java parser without a live agent | [Replay saved XML](#replay-saved-xml) | Reads four local files |
 | Exercise HTTP and multipart streams | [Three live agents](#test-three-live-agents) | Starts a local Compose lab |
 | Step through conditions and time series | [Controlled mill](mill/README.md) | Advances a local Python fixture |
+| Compare a stationary agent with an existing standalone or Ignition server | [Read-only verifier](comprehensive/VERIFIER.md#read-only-comparison-for-either-host) | Saves native XML and OPC UA results locally |
+| Test the mapping and recovery without Docker | [Loopback suite](comprehensive/README.md#run-without-docker) | Runs temporary HTTP sources and a standalone server |
+| Exercise the companion model and recovery across six agents | [Full simulation](comprehensive/README.md#run-the-simulation) | Changes assets and models and restarts a container in an isolated project |
 
 All lab endpoints are for local testing. Keep captures under an ignored
 `target/` directory and review their contents before sharing them.
@@ -98,3 +101,7 @@ The same subscription should then receive good washer values again.
 
 Stop the server with Ctrl+C. When finished, run
 `docker compose -f interop/compose.yaml down`.
+
+The optional [desktop helpers](desktop/README.md) use
+[ui-sandbox](https://github.com/digitalpetri/ui-sandbox) and the private Nova
+client. All checks above work without either tool.

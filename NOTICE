@@ -37,5 +37,8 @@ record responses from the public demo agent at https://demo.mtconnect.org/
 in April 2025. The files in interop/fixtures record local C++ and .NET
 agent responses for the project's synthetic washer and robot.
 
+The interoperability catalog in interop/comprehensive identifies the
+OPC Foundation and MTConnect publications used for mapping requirements,
+unit tables and vocabulary checks. See CATALOG.md and sources.json there.
 MTConnect is a trademark of the Association for Manufacturing Technology.
 https://model.mtconnect.org/

@@ -1,0 +1,47 @@
+name: mtverify-interop
+x-agent: &agent
+  image: mtconnect/agent@sha256:f607c14465fd490e8539307ae86a0ca8e531bdc9fb65190a2f118c06be25acfe
+  depends_on: [adapter]
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/current | grep -q 'dataItemId=\"voltage\"'"]
+    interval: 2s
+    timeout: 2s
+    retries: 20
+
+services:
+  adapter:
+    image: python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
+    user: "65534:65534"
+    init: true
+    command: python -Bu /lab/simulation.py serve
+    environment:
+      MTC_ADAPTER_PORT: ${MTC_ADAPTER_PORT:-7878}
+    ports: ["127.0.0.1:${MTC_CONTROL_PORT:-26509}:8000"]
+    volumes:
+      - ./simulation.py:/lab/simulation.py:ro
+      - ./machines.py:/lab/machines.py:ro
+
+  reference:
+    <<: *agent
+    ports: ["127.0.0.1:${MTC_REFERENCE_PORT:-26500}:5000"]
+    volumes: ["./target/reference:/mtconnect/config:ro"]
+  modern:
+    <<: *agent
+    ports: ["127.0.0.1:${MTC_MODERN_PORT:-26501}:5000"]
+    volumes: ["./target/modern:/mtconnect/config:ro"]
+  behavior:
+    <<: *agent
+    ports: ["127.0.0.1:${MTC_BEHAVIOR_PORT:-26502}:5000"]
+    volumes: ["./target/behavior:/mtconnect/config:ro"]
+  v13:
+    <<: *agent
+    ports: ["127.0.0.1:${MTC_V13_PORT:-26503}:5000"]
+    volumes: ["./target/v13:/mtconnect/config:ro"]
+  v18:
+    <<: *agent
+    ports: ["127.0.0.1:${MTC_V18_PORT:-26504}:5000"]
+    volumes: ["./target/v18:/mtconnect/config:ro"]
+  v28:
+    <<: *agent
+    ports: ["127.0.0.1:${MTC_V28_PORT:-26505}:5000"]
+    volumes: ["./target/v28:/mtconnect/config:ro"]

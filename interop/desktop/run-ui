@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Each lab runs this from the directory containing its own ui-sandbox.json.
+set -euo pipefail
+
+if [[ -n ${UI_SANDBOX_HOME:-} ]]; then
+  if [[ ! -x "$UI_SANDBOX_HOME/bin/ui" ]]; then
+    echo "Cannot execute $UI_SANDBOX_HOME/bin/ui. Check UI_SANDBOX_HOME or unset it to use the release." >&2
+    exit 1
+  fi
+  exec "$UI_SANDBOX_HOME/bin/ui" "$@"
+fi
+
+export MISE_USE_VERSIONS_HOST=false
+exec mise exec github:digitalpetri/ui-sandbox@0.1.0 -- ui "$@"

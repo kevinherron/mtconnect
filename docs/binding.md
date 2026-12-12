@@ -166,7 +166,7 @@ can combine multiple updates. Standard UA filters and queue limits still apply.
 The published subclass names for JOG and USEABLE are JobSubClassType and
 UasbleSubClassType. Native tokens remain unchanged on MTSubTypeName. Calibration
 dates without a time use midnight at the stated offset or midnight UTC if
-unspecified.
+unspecified. See the [mapping decisions](../interop/comprehensive/DECISIONS.md).
 
 ## Conditions and events
 

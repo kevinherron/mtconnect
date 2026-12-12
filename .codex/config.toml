@@ -1,0 +1,5 @@
+[mcp_servers.intellij]
+url = "http://127.0.0.1:64342/stream"
+
+[mcp_servers.opc-ua-reference]
+url = "https://reference.opcfoundation.org/mcp"

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Build Nova on the host and stage a copy under the desktop mount.
+set -euo pipefail
+cd "$(dirname "$0")"
+nova="${NOVA_HOME:-../../../nova}"
+
+(cd "$nova" && mise exec -- ./gradlew :nova-app:sandboxStage)
+
+mkdir -p target
+stage="$(mktemp -d target/nova.XXXXXX)"
+cp -R "$nova/nova-app/build/sandbox/." "$stage"
+
+./ui up --image java-25 --size 1440x900
+./ui app start nova --plugins "$stage/plugins" -- \
+    bash -c 'd="$(mktemp -d)" && NOVA_DATA_DIR="$d" exec "$1"' _ "$stage/app/bin/nova-app"
+./ui watch

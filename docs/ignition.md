@@ -116,7 +116,9 @@ conditions in Ignition.
 ### Verify a connection
 
 To check a deployment, subscribe to a changing value and compare its source
-timestamp with the agent's `current` response.
+timestamp with the agent's `current` response. For a stationary test agent,
+use the [read-only verifier](../interop/comprehensive/VERIFIER.md) to compare
+the device tree, observations and assets with the Gateway's OPC UA endpoint.
 
 On a disposable Gateway, test default permissions with two devices. Let one
 inherit the defaults and grant the other explicit anonymous read access.
