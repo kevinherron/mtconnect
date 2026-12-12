@@ -81,12 +81,15 @@ browse parent, node filters or event restrictions.
    Ignition keeps its own refresh handlers.
 2. Call `start()` once the server's event factory is ready. Registration is
    allowed before or after this point. A registration creates the client immediately,
-   but readers wait for startup. Polling and asset refresh run independently per agent.
+   but readers wait for startup. Agents share one JDK HTTP client and one
+   [polling service](client.md#transport-and-resource-limits). Each registration
+   keeps its own cursor, retry state and cancel handle. See the
+   [scalability tests](../interop/scale/README.md) for sizing examples.
 3. Read the registration's `state()` for synchronization status. It moves from `CONNECTING` to
    `CONNECTED` after the initial current snapshot. A failed request can move the
    agent to `DISCONNECTED` while the client retries. See the [binding guide](binding.md)
    for value quality and diagnostic properties.
-4. Close a handle to stop its reader and asset worker, remove its subtree and
+4. Close a handle to stop its reader and cancel its asset refreshes, remove its subtree and
    close its client. To reconfigure, close and register again with the same ID.
    A closed handle reports `STOPPED` and cannot remove a later registration.
 5. To replace a server, call `bind(replacement)`, then `start()` when ready.
@@ -98,6 +101,12 @@ browse parent, node filters or event restrictions.
 6. Closing the runtime stops all remaining agents and detaches its namespaces.
    Hosts that control shutdown should close the runtime before stopping Milo.
    Only the standalone process releases Milo's shared resources.
+
+The no-argument constructor owns the transport pool, processing pool and timer.
+`new MtConnectRuntime(executor, scheduler)` borrows host pools. The runtime
+limits HTTP work to 16 concurrent tasks and polling work to eight. It cancels
+only its own work on shutdown. The host must keep borrowed pools running
+through server replacements and runtime shutdown.
 
 Use the lower-level [binding API](binding.md) directly when the caller needs to
 own the HTTP clients or supply custom HTTP transports.

@@ -8,9 +8,12 @@ import com.inductiveautomation.ignition.gateway.opcua.server.AccessControlConfig
 import com.inductiveautomation.ignition.gateway.opcua.server.IgnitionOpcUaServer;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.AbstractDeviceModuleHook;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceExtensionPoint;
+import com.inductiveautomation.ignition.gateway.opcua.server.api.OpcUa;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.RolePermissionMapping;
+import com.kevinherron.mtconnect.PollingService;
 import com.kevinherron.mtconnect.core.MtConnectRuntime;
 import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,7 +28,8 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
   // Keep the config typed as Object so only MtConnectModuleHook references internal OPC UA classes.
   private record CachedDefaults(Object config, List<RolePermissionMapping> mappings) {}
 
-  private final MtConnectRuntime runtime = new MtConnectRuntime();
+  private final MtConnectRuntime runtime;
+  private final ScheduledExecutorService scheduler;
   private final MtConnectDeviceExtensionPoint extension;
   private final OpcUaModule.ServerRestartListener listener = this::serverRestarted;
   private final OpcUaModule opcUa;
@@ -39,7 +43,13 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
   }
 
   MtConnectModuleHook(OpcUaModule opcUa) {
+    this(opcUa, OpcUa.SHARED_SCHEDULED_EXECUTOR);
+  }
+
+  MtConnectModuleHook(OpcUaModule opcUa, ScheduledExecutorService scheduler) {
     this.opcUa = opcUa;
+    this.scheduler = scheduler;
+    runtime = new MtConnectRuntime(OpcUa.SHARED_EXECUTOR, scheduler);
     extension = new MtConnectDeviceExtensionPoint(runtime, this::defaultPermissions);
   }
 
@@ -74,9 +84,7 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
       runtime.bind(opcUa.getServer().getServer());
       lastAccessControl.set(opcUa.getAccessControlConfig());
       permissionCheck =
-          context
-              .getExecutionManager()
-              .scheduleWithFixedDelay(this::checkPermissions, 1, 1, TimeUnit.SECONDS);
+          scheduler.scheduleWithFixedDelay(this::checkPermissions, 1, 1, TimeUnit.SECONDS);
       active = true;
     } catch (RuntimeException | Error failure) {
       shutdown();
@@ -127,7 +135,7 @@ public final class MtConnectModuleHook extends AbstractDeviceModuleHook {
   public synchronized void shutdown() {
     active = false;
     if (permissionCheck != null) {
-      permissionCheck.cancel(false);
+      PollingService.cancelTimer(scheduler, permissionCheck);
       permissionCheck = null;
     }
     lastAccessControl.set(null);

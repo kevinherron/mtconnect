@@ -3,9 +3,9 @@ package com.kevinherron.mtconnect;
 import java.io.IOException;
 
 /**
- * Serial callbacks on the subscription thread. An IOException requests a fresh synchronization.
- * Callbacks apply backpressure and should return promptly. An unchecked exception terminates the
- * subscription.
+ * Callbacks are serial per subscription and may run on different workers. An IOException requests a
+ * fresh synchronization. Callbacks apply backpressure and should return promptly. An unchecked
+ * exception terminates the subscription.
  */
 public interface AgentListener {
   /** Called at each synchronization, even if the device model is unchanged. */

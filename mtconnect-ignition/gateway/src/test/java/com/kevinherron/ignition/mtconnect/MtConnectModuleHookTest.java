@@ -3,7 +3,6 @@ package com.kevinherron.ignition.mtconnect;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import com.inductiveautomation.ignition.common.execution.ExecutionManager;
 import com.inductiveautomation.ignition.gateway.config.ExtensionPointConfig;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.ignition.gateway.opcua.OpcUaModule;
@@ -12,6 +11,7 @@ import com.inductiveautomation.ignition.gateway.opcua.server.IgnitionOpcUaServer
 import com.inductiveautomation.ignition.gateway.opcua.server.api.Device;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceContext;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.DeviceProfileConfig;
+import com.inductiveautomation.ignition.gateway.opcua.server.api.OpcUa;
 import com.inductiveautomation.ignition.gateway.opcua.server.api.RolePermissionMapping;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding;
 import java.nio.file.Path;
@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
@@ -66,7 +67,6 @@ class MtConnectModuleHookTest {
 
     try {
       var context = mock(GatewayContext.class);
-      when(context.getExecutionManager()).thenReturn(mock(ExecutionManager.class));
       hook.setup(context);
       assertEquals("MTConnect Agent", extension.name(Locale.US));
       var listener = ArgumentCaptor.forClass(OpcUaModule.ServerRestartListener.class);
@@ -138,6 +138,11 @@ class MtConnectModuleHookTest {
 
       hook.shutdown();
       verify(module).removeServerRestartListener(same(listener.getValue()));
+      assertTrue(OpcUa.SHARED_EXECUTOR.submit(() -> true).get(5, TimeUnit.SECONDS));
+      assertTrue(
+          OpcUa.SHARED_SCHEDULED_EXECUTOR
+              .schedule(() -> true, 0, TimeUnit.SECONDS)
+              .get(5, TimeUnit.SECONDS));
       listener.getValue().onServerRestart(replacement);
       assertTrue(second.getAddressSpaceManager().getManagedNode(folder).isEmpty());
       assertTrue(second.getEventFactory().isRunning());
@@ -153,7 +158,8 @@ class MtConnectModuleHookTest {
   @Test
   void followsGatewayDefaultsOnExistingNodesAndAfterRestart() throws Exception {
     var module = mock(OpcUaModule.class);
-    var hook = new MtConnectModuleHook(module);
+    var executor = mock(ScheduledExecutorService.class);
+    var hook = new MtConnectModuleHook(module, executor);
     var extension =
         assertInstanceOf(MtConnectDeviceExtensionPoint.class, hook.getExtensionPoints().get(0));
     var first = newServer();
@@ -164,10 +170,8 @@ class MtConnectModuleHookTest {
 
     when(module.getAccessControlConfig()).thenReturn(new AccessControlConfig());
     var context = mock(GatewayContext.class);
-    var executor = mock(ExecutionManager.class);
     var check = ArgumentCaptor.forClass(Runnable.class);
     var task = mock(ScheduledFuture.class);
-    when(context.getExecutionManager()).thenReturn(executor);
     doReturn(task)
         .when(executor)
         .scheduleWithFixedDelay(check.capture(), eq(1L), eq(1L), eq(TimeUnit.SECONDS));

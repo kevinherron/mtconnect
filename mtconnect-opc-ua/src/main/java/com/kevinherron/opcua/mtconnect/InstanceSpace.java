@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.AttributeReader;
@@ -36,6 +37,7 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
   private static final int MAX_CACHED_NAMES = 4096;
   private static final DataValue BAD_NODE_ID_UNKNOWN = new DataValue(StatusCodes.Bad_NodeIdUnknown);
 
+  final ScheduledExecutorService inventory;
   final EventNodes eventNodes;
   final ConditionRefresh refresh;
   private final SubscriptionModel sampling;
@@ -58,7 +60,12 @@ final class InstanceSpace extends ManagedNamespaceWithLifecycle {
   private boolean closed;
 
   InstanceSpace(OpcUaServer server) {
+    this(server, server.getScheduledExecutorService());
+  }
+
+  InstanceSpace(OpcUaServer server, ScheduledExecutorService inventory) {
     super(server, MtConnectBinding.NAMESPACE_URI);
+    this.inventory = inventory;
 
     eventNodes = new EventNodes(server);
     refresh = new ConditionRefresh(server, eventNodes);

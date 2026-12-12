@@ -159,7 +159,7 @@ class AssetIT extends GatewayTest {
       try {
         source.tool(72, 4);
         eventually(() -> assertEquals(initial + 1, source.requests("assets")));
-        // The observation reader must keep running while the inventory worker waits.
+        // Observation polling continues while the inventory response is held.
         source.position("17.25");
         eventually(() -> assertEquals(17.25, ua.read(position)));
         assertEquals(86.0, ua.read(minutes));
@@ -173,6 +173,8 @@ class AssetIT extends GatewayTest {
               assertEquals(ulong(source.sequence()), ua.read(cursor));
               assertEquals(true, ua.read(connected));
             });
+        // The fresh request must reach the agent before the obsolete response is released.
+        eventually(() -> assertTrue(source.requests("assets") >= initial + 2));
         assertEquals(StatusCodes.Bad_NoCommunication, ua.value(minutes).statusCode().value());
       } finally {
         source.step("release-assets");
@@ -181,7 +183,6 @@ class AssetIT extends GatewayTest {
       // Reject even a transient Good 72 before the fresh inventory arrives.
       var restored = assembly.next();
       assertEquals(39.0, restored.value().value(), restored.toString());
-      assertTrue(source.requests("assets") >= initial + 2, "Missing new inventory after recovery");
       assertCounter(source.xml("assets"), "ToolLife", restored);
     }
   }

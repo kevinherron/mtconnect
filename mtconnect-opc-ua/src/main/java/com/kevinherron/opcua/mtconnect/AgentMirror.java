@@ -3,15 +3,17 @@ package com.kevinherron.opcua.mtconnect;
 import static com.kevinherron.opcua.mtconnect.Nodes.segment;
 
 import com.kevinherron.mtconnect.AgentListener;
+import com.kevinherron.mtconnect.AgentSubscription;
+import com.kevinherron.mtconnect.Assets;
 import com.kevinherron.mtconnect.Devices;
 import com.kevinherron.mtconnect.MtConnectClient;
+import com.kevinherron.mtconnect.PollingService;
 import com.kevinherron.mtconnect.Streams;
 import java.io.IOException;
 import java.math.BigInteger;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.slf4j.Logger;
@@ -27,15 +29,13 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   private final String path;
   private final Nodes nodes;
   private final AgentStatus status;
-  private final ScheduledThreadPoolExecutor inventory;
-  private final AtomicBoolean refresh = new AtomicBoolean();
+  private volatile InventoryRefresh refresh;
   private DeviceGraph graph;
   private final AssetInventory assets;
   private Devices probe;
   private volatile boolean closed;
   private boolean disconnectedNotified;
   private volatile ConnectionState state = ConnectionState.CONNECTING;
-  private volatile long generation;
 
   AgentMirror(
       InstanceSpace space,
@@ -57,17 +57,6 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     nodes.install(null);
 
     assets = new AssetInventory(nodes, path);
-    inventory =
-        new ScheduledThreadPoolExecutor(
-            1,
-            task -> {
-              var thread = new Thread(task, "mtconnect-assets-" + id);
-              thread.setDaemon(true);
-              return thread;
-            });
-    long initialDelayMs = ThreadLocalRandom.current().nextLong(30_000L, 45_000L);
-    inventory.scheduleWithFixedDelay(
-        this::loadAssets, initialDelayMs, 30_000L, TimeUnit.MILLISECONDS);
   }
 
   ConnectionState state() {
@@ -79,7 +68,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
     if (closed) {
       return;
     }
-    generation++;
+    stopRefresh();
     try {
       boolean changed = probe == null || !probe.devices().equals(devices.devices());
       if (changed) {
@@ -153,8 +142,8 @@ final class AgentMirror implements AgentListener, AutoCloseable {
       logger.warn("MTConnect agent {} disconnected: {}", id, summary(failure));
     }
     logger.debug("Synchronization failure for {}", id, failure);
-    generation++;
     state = ConnectionState.DISCONNECTED;
+    stopRefresh();
     if (transitioning || !disconnectedNotified) {
       disconnectedNotified = true;
       status.disconnected();
@@ -175,59 +164,84 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   }
 
   private void requestAssets() {
-    if (refresh.compareAndSet(false, true)) {
-      inventory.execute(
-          () -> {
-            refresh.set(false);
-            loadAssets();
-          });
+    if (refresh == null) {
+      Long size = probe.header().assetBufferSize();
+      if (size != null && size == 0) return;
+      int count = (int) Math.min(100_000, size == null ? 1024 : size);
+      refresh = new InventoryRefresh(probe.header().instanceId(), count);
     }
+    refresh.request();
   }
 
-  private void loadAssets() {
-    long expected;
-    int count;
-    BigInteger instanceId;
-    synchronized (this) {
-      if (closed || state != ConnectionState.CONNECTED) {
-        return;
-      }
-      expected = generation;
-      instanceId = probe.header().instanceId();
-      Long size = probe.header().assetBufferSize();
-      if (size != null && size == 0) {
-        return;
-      }
-      count = (int) Math.min(100_000, size == null ? 1024 : size);
+  private void stopRefresh() {
+    InventoryRefresh previous = refresh;
+    refresh = null;
+    if (previous != null) previous.cancel();
+  }
+
+  // Each synchronization gets its own request and coalescing state. The periodic trigger
+  // never takes the mirror lock. Only processing workers prepare and commit inventory.
+  private final class InventoryRefresh {
+    private final BigInteger instanceId;
+    private final int count;
+    private final ScheduledFuture<?> periodic;
+    private AgentSubscription pending;
+    private boolean requested;
+
+    InventoryRefresh(BigInteger instanceId, int count) {
+      this.instanceId = instanceId;
+      this.count = count;
+      long delay = ThreadLocalRandom.current().nextLong(30_000L, 45_000L);
+      periodic =
+          nodes.space.inventory.scheduleWithFixedDelay(
+              this::request, delay, 30_000L, TimeUnit.MILLISECONDS);
     }
 
-    try {
-      var response = client.assets(count);
-      if (closed || generation != expected) {
+    synchronized void request() {
+      if (refresh != this) return;
+      if (pending != null) {
+        requested = true;
         return;
       }
-      if (!response.header().instanceId().equals(instanceId)) {
-        throw new IOException("Asset inventory belongs to a different agent instance");
-      }
-      var prepared = assets.prepare(response, count);
-      synchronized (this) {
-        if (!closed && generation == expected) {
+      requested = false;
+      pending = client.assetsAsync(count, this::complete);
+    }
+
+    synchronized void cancel() {
+      PollingService.cancelTimer(nodes.space.inventory, periodic);
+      if (pending != null) pending.close();
+    }
+
+    private void complete(Assets response, IOException error) {
+      try {
+        if (refresh != this) return;
+        if (error != null) throw error;
+        if (!response.header().instanceId().equals(instanceId)) {
+          throw new IOException("Asset inventory belongs to a different agent instance");
+        }
+        var prepared = assets.prepare(response, count);
+        synchronized (AgentMirror.this) {
+          if (refresh != this) return;
           assets.commit(prepared);
           status.inventoryUpdated(assets.size());
           graph.resolveAssetTypes(assets);
         }
-      }
-    } catch (IOException | RuntimeException e) {
-      synchronized (this) {
-        if (!closed && generation == expected) {
+      } catch (IOException | RuntimeException e) {
+        synchronized (AgentMirror.this) {
+          if (refresh != this) return;
           assets.disconnected();
           status.inventoryUnavailable();
         }
-      }
-      if (e instanceof IOException) {
-        logger.debug("Asset inventory unavailable for {}", id, e);
-      } else {
-        logger.warn("Invalid asset inventory for {}: {}", id, summary(e));
+        if (e instanceof IOException) {
+          logger.debug("Asset inventory unavailable for {}", id, e);
+        } else {
+          logger.warn("Invalid asset inventory for {}: {}", id, summary(e));
+        }
+      } finally {
+        synchronized (this) {
+          pending = null;
+          if (requested) request();
+        }
       }
     }
   }
@@ -236,7 +250,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   public synchronized void close() {
     closed = true;
     state = ConnectionState.STOPPED;
-    inventory.shutdownNow();
+    stopRefresh();
     assets.clear();
     if (graph != null) {
       graph.remove();
@@ -250,7 +264,7 @@ final class AgentMirror implements AgentListener, AutoCloseable {
   synchronized void closeForShutdown() {
     closed = true;
     state = ConnectionState.STOPPED;
-    inventory.shutdownNow();
+    stopRefresh();
     assets.release();
     if (graph != null) {
       graph.release();

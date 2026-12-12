@@ -53,7 +53,7 @@ that changes Gateway defaults restores them even on failure.
 | `PermissionsIT` | Explicit and inherited grants, active and idle subscriptions, live changes before and after server replacement, authenticated and anonymous reads and event routing |
 | `AssetIT` | Tool and insert life, native timestamps, thresholds, partial inventories, obsolete HTTP responses, removal, rediscovery and communication failures |
 | `RecoveryIT` | Startup outage, malformed probe, mismatched snapshot, healthy peer, restart, cursor gaps, overrun, malformed, truncated, delayed and compressed oversized responses, model changes moving a live axis between devices |
-| `LifecycleIT` | Edit, rename, disable, delete, repeated recreation, polling and inventory worker counts, full Gateway restart with encrypted credentials and a disabled device |
+| `LifecycleIT` | Edit, rename, disable, delete, repeated recreation, absence of private driver workers, full Gateway restart with encrypted credentials and a disabled device |
 | `TagsIT` | Four real OPC tags in a temporary provider, periodic and zero-interval groups, timestamp-only changes, read access changes, quality propagation and automatic recovery after OPC UA server replacement and Gateway restart |
 
 [Provisioning](../mtconnect-ignition/gateway-tests/src/test/java/com/kevinherron/ignition/mtconnect/Provisioning.java)
@@ -180,7 +180,7 @@ It keeps subscriptions active across repeated faults while a healthy machine
 changes, sessions join and leave, alarms fire and clear, tool counters move and
 a model changes. It requires a fresh sample after each resynchronization.
 Checkpoints compare each device's instance and cursor to native `/current`,
-verify unique nodes and device health, count workers and check the Gateway
+verify unique nodes and device health, check for private driver workers and inspect the Gateway
 deadlock report. A passing soak establishes repeated recovery over the
 configured period. It cannot establish months of uptime or rule out heap leaks.
 

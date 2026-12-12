@@ -16,6 +16,7 @@ equipment commands, write-back or historical storage.
 | Run an OPC UA server | [Choose a distribution](mtconnect-server/README.md#choose-a-distribution) · [Docker](docs/docker.md) · [Java 17 ZIP](docs/server.md) |
 | Connect an agent to Ignition 8.3.11 | [Driver installation and configuration](docs/ignition.md) |
 | Add agents to an existing Milo server | [Shared runtime](docs/core.md) or [direct binding](docs/binding.md) for caller-owned HTTP clients |
+| Size an installation and test the polling rate | [Loopback scalability tests](interop/scale/README.md) |
 | Check support for a device, data item or asset | [Compatibility and mapping coverage](docs/coverage.md) |
 
 ## Downloads

@@ -171,8 +171,7 @@ class MtConnectBindingTest {
   }
 
   @Test
-  void fastCloseCleansUpServerReferencesAndStopsAgentWorkersWhileRemoveAgentIsScoped()
-      throws Exception {
+  void fastCloseCleansUpServerReferencesWhileRemoveAgentIsScoped() throws Exception {
     var server = runningServer();
     var http = startAgentServer();
     var additionalParent = new NodeId(1, "Devices/Custom");
@@ -209,8 +208,14 @@ class MtConnectBindingTest {
               assertTrue(manager.getManagedNode(westDevice).isPresent());
             });
 
-        assertTrue(hasLiveThread("mtconnect-assets-east"));
-        assertTrue(hasLiveThread("mtconnect-assets-west"));
+        var eastAsset = new NodeId(ns, "agent/east/asset/bar-1");
+        var westAsset = new NodeId(ns, "agent/west/asset/bar-1");
+        eventually(
+            () -> {
+              assertTrue(manager.getManagedNode(eastAsset).isPresent());
+              assertTrue(manager.getManagedNode(westAsset).isPresent());
+            });
+        assertFalse(hasDedicatedWorkers());
         assertTrue(
             manager.getManagedReferences(NodeIds.Server).stream()
                 .anyMatch(ref -> ref.getTargetNodeId().equals(eastDevice.expanded())));
@@ -218,7 +223,7 @@ class MtConnectBindingTest {
             manager.getManagedReferences(NodeIds.Server).stream()
                 .anyMatch(ref -> ref.getTargetNodeId().equals(westDevice.expanded())));
 
-        // removeAgent removes only east's subtree and stops only east's asset worker.
+        // Removing east leaves west's inventory intact.
         binding.removeAgent("east");
         assertEquals(ConnectionState.STOPPED, binding.connectionState("east"));
         assertEquals(ConnectionState.CONNECTED, binding.connectionState("west"));
@@ -231,17 +236,19 @@ class MtConnectBindingTest {
             manager.getManagedReferences(NodeIds.Server).stream()
                 .anyMatch(ref -> ref.getTargetNodeId().equals(westDevice.expanded())));
         assertEquals(1, manager.getManagedReferences(additionalParent).size());
-        eventually(() -> assertFalse(hasLiveThread("mtconnect-assets-east")));
-        assertTrue(hasLiveThread("mtconnect-assets-west"));
+        assertTrue(manager.getManagedNode(eastAsset).isEmpty());
+        assertTrue(manager.getManagedNode(westAsset).isPresent());
+        assertFalse(hasDedicatedWorkers());
 
-        // Closing the binding unregisters InstanceSpace cleanly and stops remaining agent workers.
+        // Closing the binding unregisters InstanceSpace cleanly and stops remaining subscriptions.
         binding.close();
         assertEquals(ConnectionState.STOPPED, binding.connectionState("west"));
         assertTrue(manager.getManagedNode(westDevice).isEmpty());
         assertEquals(originalObjectsRefs, manager.getManagedReferences(NodeIds.ObjectsFolder));
         assertEquals(originalServerRefs, manager.getManagedReferences(NodeIds.Server));
         assertTrue(manager.getManagedReferences(additionalParent).isEmpty());
-        eventually(() -> assertFalse(hasLiveThread("mtconnect-assets-west")));
+        assertTrue(manager.getManagedNode(westAsset).isEmpty());
+        eventually(() -> assertFalse(hasDedicatedWorkers()));
       }
     } finally {
       http.stop(0);
@@ -313,9 +320,13 @@ class MtConnectBindingTest {
     return http;
   }
 
-  private static boolean hasLiveThread(String name) {
+  private static boolean hasDedicatedWorkers() {
     return Thread.getAllStackTraces().keySet().stream()
-        .anyMatch(thread -> thread.isAlive() && name.equals(thread.getName()));
+        .anyMatch(
+            thread ->
+                thread.isAlive()
+                    && (thread.getName().startsWith("mtconnect-assets-")
+                        || thread.getName().equals("mtconnect-follow")));
   }
 
   private static void eventually(Runnable check) throws InterruptedException {

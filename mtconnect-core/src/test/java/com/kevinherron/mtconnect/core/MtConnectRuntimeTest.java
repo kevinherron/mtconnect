@@ -25,8 +25,13 @@ import java.util.ArrayList;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -265,6 +270,71 @@ class MtConnectRuntimeTest {
   }
 
   @Test
+  void rejectedInitialPollRetriesOnTheBorrowedPool() throws Exception {
+    var worker = Executors.newSingleThreadExecutor();
+    var timer = new ScheduledThreadPoolExecutor(1);
+    var reject = new AtomicBoolean(true);
+    Executor host =
+        task -> {
+          if (reject.getAndSet(false)) throw new RejectedExecutionException("busy");
+          worker.execute(task);
+        };
+    try (var borrowed = new MtConnectRuntime(host, timer);
+        var upstream = new Simulator(17)) {
+      server.startup().join();
+      borrowed.bind(server);
+      var agent = borrowed.register(upstream.config("mill"));
+      borrowed.start();
+      await(agent, CONNECTED);
+      assertFalse(reject.get());
+      assertEquals(17.0, position("mill").getValue().value().value());
+    } finally {
+      worker.shutdownNow();
+      timer.shutdownNow();
+    }
+  }
+
+  @Test
+  void borrowedPoolsRemainUsableAcrossReplacementAndShutdown() throws Exception {
+    var worker = Executors.newSingleThreadExecutor();
+    var timer = new ScheduledThreadPoolExecutor(1);
+    timer.setRemoveOnCancelPolicy(true);
+    try {
+      var hostThread = worker.submit(Thread::currentThread).get(5, SECONDS);
+      var installed = new LinkedBlockingQueue<Thread>();
+      var options =
+          new AgentOptions(
+              Optional.empty(),
+              node -> {
+                if ("agent/mill/device/machine".equals(node.getNodeId().getIdentifier())) {
+                  installed.add(Thread.currentThread());
+                }
+              });
+      try (var borrowed = new MtConnectRuntime(worker, timer);
+          var upstream = new Simulator(8)) {
+        var registration = borrowed.register(upstream.config("mill"), Optional.empty(), options);
+        for (int i = 0; i < 2; i++) {
+          if (i > 0) {
+            server.shutdown().join();
+            server = newServer();
+          }
+          server.startup().join();
+          borrowed.bind(server);
+          borrowed.start();
+          await(registration, CONNECTED);
+          assertSame(hostThread, installed.poll(5, SECONDS));
+          assertEquals(8.0, position("mill").getValue().value().value());
+        }
+      }
+      assertSame(hostThread, worker.submit(Thread::currentThread).get(5, SECONDS));
+      assertTrue(timer.schedule(() -> true, 0, SECONDS).get(5, SECONDS));
+    } finally {
+      worker.shutdownNow();
+      timer.shutdownNow();
+    }
+  }
+
+  @Test
   void multipleAgentsLazilyShareOneHttpClient() throws Exception {
     assertNull(runtime.httpClient());
     server.startup().join();
@@ -341,8 +411,10 @@ class MtConnectRuntimeTest {
     }
   }
 
-  @Test
-  void closingOneAgentCancelsItsRequestWithoutDisruptingSiblingAgents() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void closingOneAgentCancelsItsRequestWithoutDisruptingSiblingAgents(boolean receivedHeaders)
+      throws Exception {
     server.startup().join();
     runtime.bind(server);
     runtime.start();
@@ -368,6 +440,11 @@ class MtConnectRuntimeTest {
           assertNotNull(header, "Connection closed before the end of the request headers");
         } while (!header.isEmpty());
 
+        if (receivedHeaders) {
+          peer.getOutputStream()
+              .write("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n<".getBytes(UTF_8));
+          peer.getOutputStream().flush();
+        }
         hung.close();
         assertEquals(-1, request.read(), "Expected cancellation before the 15 s request timeout");
         assertEquals(STOPPED, hung.state());

@@ -85,7 +85,7 @@ public record AgentConfiguration(
     return clientBuilder(authorization).httpClient(httpClient).build();
   }
 
-  private MtConnectClient.Builder clientBuilder(Optional<String> authorization) {
+  MtConnectClient.Builder clientBuilder(Optional<String> authorization) {
     var builder = MtConnectClient.builder(url).timeout(timeout).maxDocumentBytes(maxDocumentBytes);
     authorization.ifPresent(
         value -> {

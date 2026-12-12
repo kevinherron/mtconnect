@@ -20,7 +20,6 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.client.DiscoveryClient;
@@ -293,26 +292,17 @@ final class Gateway implements AutoCloseable {
   }
 
   void awaitWorkers(String... names) throws Exception {
-    var expected = new ArrayList<String>();
-    for (String name : names) {
-      expected.add("mtconnect-follow");
-      expected.add("mtconnect-assets-" + name);
-    }
-    expected.sort(null);
     Await.until(
         Duration.ofSeconds(15),
         () -> {
           var threads =
               api("GET", "/diagnostics/threads/threaddump?search=mtconnect&limit=100", null)
                   .required("items");
-          var workers = new ArrayList<String>();
           for (var thread : threads) {
             var name = thread.required("name").asText();
-            if (name.equals("mtconnect-follow") || name.startsWith("mtconnect-assets-"))
-              workers.add(name);
+            assertFalse(
+                name.startsWith("mtconnect-"), "Private worker " + name + " for " + List.of(names));
           }
-          workers.sort(null);
-          assertEquals(expected, workers, "Gateway polling and inventory workers");
         });
     var report = api("GET", "/diagnostics/threads/deadlocks", null);
     // 8.3.11 omits the empty array and returns {} when no deadlocks are reported.

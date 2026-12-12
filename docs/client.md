@@ -168,12 +168,14 @@ and change the URI to the streaming agent's base URL.
 
 ### Delivery and recovery
 
-Each subscription uses one daemon worker. Callbacks run serially. A slow callback
-delays the next read, so keep any downstream queue bounded. An `IOException` from
-a data callback requests resynchronization. An unchecked listener exception terminates
-that worker. Closing the handle interrupts the worker and closes its HTTP exchanges.
-A callback already running may finish. Closing the client cancels every subscription,
-request and stream belonging to that client.
+Polling uses asynchronous HTTP and shared workers. Callbacks run serially for
+each subscription and may move between threads. A slow callback delays the next
+read, so keep any downstream queue bounded. An `IOException` from a data
+callback requests resynchronization. An unchecked listener exception terminates
+that subscription. Closing the handle cancels only its timer and request.
+A callback already running may finish. The multipart `followStream` API retains
+one blocking reader per stream. Closing the client cancels all its subscriptions,
+requests and streams.
 
 The follower reads probe and current, checks their instance and model identifiers
 and validates the snapshot cursor before calling `onModel` and `onCurrent`.
@@ -283,6 +285,22 @@ elements, more than 256 attributes on an element, over 128 in-scope namespace
 bindings and multipart headers above 16 KiB. StAX disables DTDs and external
 entities. No schema location is dereferenced.
 
+`follow` and `assetsAsync` share a default `PollingService` with eight processing
+workers and one timer. Supply `builder.pollingService(service)` to borrow a
+service backed by host executors. Configure the HTTP executor separately via
+`httpClient`. Keep both available until the clients close. The service admits
+up to 16 probe or current requests, 128 samples and eight inventories at once.
+A slot covers dispatch through callback completion. Waiting for a slot precedes
+the request timeout. Each subscription has at most one queued operation.
+
+These finite asynchronous operations buffer encoded bytes before decoding.
+Each wire limit equals the decoded limit plus the larger of 1 KiB and 1/16 of
+that limit. A service allows 128 MiB of wire buffers in total, or the requesting
+document's wire limit if larger. Exceeding the budget fails that request so
+partial bodies cannot hold the budget indefinitely. Decoded objects and Milo
+nodes consume additional memory. The body timeout includes waiting for a
+processing worker and decoding. Polling recovers through the usual retry path.
+
 Ordinary requests retain one immutable document in memory. For large observation
 windows, `readSample(query, consumer)`, `readCurrent(query, consumer)` and
 `MtConnectXml.readObservations(input, maxBytes, consumer)` deliver values as StAX
@@ -303,6 +321,9 @@ mise exec -- mvn -pl mtconnect-client -Dtest=IncrementalParsingTest -DargLine=-X
 
 A request can fail even on HTTP 200. Catch `AgentException` before
 `IOException` if you need the HTTP status or the agent's error codes.
+If a non-200 response body is truncated or exceeds the size limit,
+`AgentException` retains the status and the underlying cause. A body
+timeout still raises `HttpTimeoutException`.
 
 | Failure | Observable behavior |
 | --- | --- |

@@ -6,6 +6,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 final class Follower implements AgentSubscription {
   private static final int PAGE_SIZE = 1024;
@@ -15,7 +18,16 @@ final class Follower implements AgentSubscription {
   private final Duration heartbeat;
   private final long probeNanos;
   private final AgentListener listener;
-  private final Thread worker;
+  private final Thread streamReader;
+  private ScheduledFuture<?> wakeup;
+  private AgentSubscription request;
+
+  // Only a single response or stream read advances this state at a time.
+  private Devices model;
+  private Header cursor;
+  private int count;
+  private boolean overlap;
+  private Streams awaitingProbe;
 
   private volatile boolean closed;
   private long lastProbe;
@@ -37,33 +49,163 @@ final class Follower implements AgentSubscription {
     }
 
     this.listener = Objects.requireNonNull(listener);
-    worker = new Thread(this::run, "mtconnect-follow");
-    worker.setDaemon(true);
+    streamReader = heartbeat == null ? null : new Thread(this::streamLoop, "mtconnect-stream");
   }
 
   void start() {
-    worker.start();
+    if (streamReader != null) {
+      streamReader.setDaemon(true);
+      streamReader.start();
+    } else {
+      schedule(0);
+    }
   }
 
   @Override
   public void close() {
-    closed = true;
-    worker.interrupt();
-    client.cancelRequests(worker);
+    AgentSubscription active;
+    synchronized (this) {
+      if (closed) return;
+      closed = true;
+      if (wakeup != null) PollingService.cancelTimer(client.polling().timer, wakeup);
+      active = request;
+      request = null;
+    }
+    if (active != null) active.close();
+    if (streamReader != null) {
+      streamReader.interrupt();
+      client.cancelRequests(streamReader);
+    }
+    client.release(this);
   }
 
-  private void run() {
+  private synchronized void schedule(long delay) {
+    if (closed) return;
+    request = null;
+    try {
+      wakeup = client.polling().timer.schedule(this::poll, delay, TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException e) {
+      close();
+      throw e;
+    }
+  }
+
+  // Each turn issues one finite request. A backlogged agent rejoins the queue after each page.
+  private synchronized void poll() {
+    if (closed) return;
+    wakeup = null;
+    var service = client.polling();
+    try {
+      if (model == null || awaitingProbe != null) {
+        request =
+            client.request(
+                "probe", Query.empty(), Devices.class, service.synchronization, this::receive);
+      } else if (cursor == null) {
+        request =
+            client.request(
+                "current", Query.empty(), Streams.class, service.synchronization, this::receive);
+      } else {
+        var query = Query.empty().from(from()).count(count);
+        request = client.request("sample", query, Streams.class, service.samples, this::receive);
+      }
+    } catch (IllegalStateException e) {
+      // The owning client can close between the wake-up and registering the next request.
+      close();
+    }
+  }
+
+  private void receive(MtConnectDocument document, IOException failure) {
+    if (closed) return;
+    try {
+      long delay;
+      try {
+        if (failure != null) throw failure;
+        delay = advance(document);
+      } catch (IOException e) {
+        if (closed) return;
+        if (failure instanceof AgentException error
+            && cursor != null
+            && awaitingProbe == null
+            && !overlap
+            && count > 1
+            && cursor.nextSequence().compareTo(BigInteger.ONE) > 0
+            && outOfRange(error)) {
+          // Strict agents reject lastSequence + 1. Request one known observation and verify it.
+          overlap = true;
+          delay = 0;
+        } else {
+          model = null;
+          cursor = null;
+          awaitingProbe = null;
+          delay = retry(e);
+        }
+      }
+      schedule(delay);
+    } catch (RuntimeException | Error e) {
+      close();
+      throw e;
+    }
+  }
+
+  private long advance(MtConnectDocument document) throws IOException {
+    if (model == null) {
+      initialize((Devices) document);
+      return 0;
+    }
+    if (cursor == null) {
+      snapshot((Streams) document);
+      return interval.toMillis();
+    }
+
+    Streams sample;
+    if (awaitingProbe != null) {
+      verifyProbe((Devices) document);
+      sample = awaitingProbe;
+      awaitingProbe = null;
+    } else {
+      sample = validate((Streams) document);
+      if (needsProbe(sample)) {
+        awaitingProbe = sample;
+        return 0;
+      }
+    }
+
+    BigInteger next = cursor.nextSequence();
+    publish(sample);
+    boolean caughtUp =
+        cursor.nextSequence().equals(next)
+            || cursor.lastSequence() == null
+            || cursor.nextSequence().compareTo(cursor.lastSequence()) > 0;
+    return caughtUp ? interval.toMillis() : 0;
+  }
+
+  private long retry(IOException failure) {
+    listener.onFailure(failure);
+    long delay = backoffMillis;
+    backoffMillis = Math.min(30000, delay * 2);
+    return delay;
+  }
+
+  // Multipart streams have a blocking reader. Both hosts use only finite polling requests.
+  private void streamLoop() {
     try {
       while (!closed) {
         try {
-          synchronize();
-        } catch (IOException e) {
-          if (closed) {
-            return;
+          initialize(client.probe());
+          snapshot(client.current());
+          if (closed) return;
+          var query =
+              Query.empty().from(from()).count(count).interval(interval).heartbeat(heartbeat);
+          try (var stream = client.streamSample(query)) {
+            while (!closed) {
+              var sample = validate(stream.read());
+              if (needsProbe(sample)) verifyProbe(client.probe());
+              publish(sample);
+            }
           }
-          listener.onFailure(e);
-          Thread.sleep(backoffMillis);
-          backoffMillis = Math.min(30000, backoffMillis * 2);
+        } catch (IOException e) {
+          if (closed) return;
+          Thread.sleep(retry(e));
         }
       }
     } catch (InterruptedException e) {
@@ -73,95 +215,40 @@ final class Follower implements AgentSubscription {
     }
   }
 
-  private void synchronize() throws IOException, InterruptedException {
-    var model = client.probe();
+  private void initialize(Devices devices) {
+    model = devices;
     lastProbe = System.nanoTime();
     modelChangeTime = model.header().deviceModelChangeTime();
+    overlap = false;
+  }
 
-    var current = client.current();
+  private void snapshot(Streams current) throws IOException {
     Header header = current.header();
     checkModel(model.header(), header);
     verifySnapshot(current);
 
-    int count = header.bufferSize() == null ? 100 : (int) Math.min(PAGE_SIZE, header.bufferSize());
-    if (count < 1) {
-      throw new ContinuityException("Empty observation buffer");
-    }
+    count = header.bufferSize() == null ? 100 : (int) Math.min(PAGE_SIZE, header.bufferSize());
+    if (count < 1) throw new ContinuityException("Empty observation buffer");
 
-    if (closed) {
-      return;
-    }
-    listener.onModel(model);
-    if (closed) {
-      return;
-    }
-    listener.onCurrent(current);
-    if (closed) {
-      return;
-    }
-
-    if (heartbeat == null) {
-      poll(model, header, count);
-    } else {
-      var query =
-          Query.empty()
-              .from(header.nextSequence())
-              .count(count)
-              .interval(interval)
-              .heartbeat(heartbeat);
-      try (var stream = client.streamSample(query)) {
-        while (!closed) {
-          header = deliver(model, header, stream.read(), false);
-        }
-      }
-    }
+    if (!closed) listener.onModel(model);
+    if (!closed) listener.onCurrent(current);
+    cursor = header;
   }
 
-  private void poll(Devices model, Header header, int count)
-      throws IOException, InterruptedException {
-    boolean caughtUp = true;
-    boolean overlap = false;
-    while (!closed) {
-      if (caughtUp) {
-        Thread.sleep(interval.toMillis());
-      }
-      BigInteger next = header.nextSequence();
-      BigInteger from = overlap ? next.subtract(BigInteger.ONE) : next;
-
-      Streams sample;
-      try {
-        sample = client.sample(from, count);
-      } catch (AgentException e) {
-        // Strict agents reject lastSequence + 1 while idle. Retry with one known observation,
-        // and only accept this workaround if the agent actually returns that sequence.
-        if (!overlap && count > 1 && next.compareTo(BigInteger.ONE) > 0 && outOfRange(e)) {
-          overlap = true;
-          caughtUp = false;
-          continue;
-        }
-        throw e;
-      }
-
-      header = deliver(model, header, sample, overlap);
-      caughtUp =
-          header.nextSequence().equals(next)
-              || header.lastSequence() == null
-              || header.nextSequence().compareTo(header.lastSequence()) > 0;
-    }
+  private BigInteger from() {
+    BigInteger next = cursor.nextSequence();
+    return overlap ? next.subtract(BigInteger.ONE) : next;
   }
 
-  private Header deliver(Devices model, Header previous, Streams sample, boolean overlap)
-      throws IOException {
+  private Streams validate(Streams sample) throws IOException {
     Header header = sample.header();
-    checkModel(previous, header);
-    BigInteger next = previous.nextSequence();
-    BigInteger from = overlap ? next.subtract(BigInteger.ONE) : next;
-    verifyWindow(from, sample);
-
+    checkModel(cursor, header);
+    BigInteger next = cursor.nextSequence();
+    verifyWindow(from(), sample);
     if (overlap) {
       var values = sample.observations();
       if (values.isEmpty()) {
-        throw new ContinuityException("Expected overlap observation " + from);
+        throw new ContinuityException("Expected overlap observation " + from());
       }
       sample = new Streams(header, values.subList(1, values.size()), sample.element());
     }
@@ -173,22 +260,29 @@ final class Follower implements AgentSubscription {
       throw new ContinuityException("No progress with buffered observations at " + next);
     }
 
-    boolean legacyRefresh =
-        header.deviceModelChangeTime() == null && System.nanoTime() - lastProbe >= probeNanos;
-    if (legacyRefresh || hasModelChange(sample.observations())) {
-      var fresh = client.probe();
-      checkModel(model.header(), fresh.header());
-      if (!model.devices().equals(fresh.devices())) {
-        throw new ContinuityException("Probe model changed");
-      }
-      lastProbe = System.nanoTime();
-    }
+    return sample;
+  }
 
+  private boolean needsProbe(Streams sample) {
+    boolean legacyRefresh =
+        sample.header().deviceModelChangeTime() == null
+            && System.nanoTime() - lastProbe >= probeNanos;
+    return legacyRefresh || hasModelChange(sample.observations());
+  }
+
+  private void verifyProbe(Devices fresh) throws ContinuityException {
+    checkModel(model.header(), fresh.header());
+    if (!model.devices().equals(fresh.devices()))
+      throw new ContinuityException("Probe model changed");
+    lastProbe = System.nanoTime();
+  }
+
+  private void publish(Streams sample) throws IOException {
     if (!closed) {
       listener.onSample(sample);
+      cursor = sample.header();
       backoffMillis = 250;
     }
-    return header;
   }
 
   private static boolean hasModelChange(List<Observation> observations) {

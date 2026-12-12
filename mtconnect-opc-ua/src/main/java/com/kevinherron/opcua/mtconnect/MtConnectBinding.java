@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -30,6 +31,7 @@ import org.slf4j.LoggerFactory;
 public final class MtConnectBinding implements AutoCloseable {
   public static final String NAMESPACE_URI = "urn:mtconnect:instances";
   private final OpcUaServer server;
+  private final ScheduledExecutorService inventoryTimer;
   private final Map<String, Registration> agents = new ConcurrentHashMap<>();
   private MtConnectNamespace namespace;
   private volatile InstanceSpace space;
@@ -38,7 +40,13 @@ public final class MtConnectBinding implements AutoCloseable {
   private volatile boolean closed;
 
   public MtConnectBinding(OpcUaServer server) {
+    this(server, server.getScheduledExecutorService());
+  }
+
+  /** Borrow a scheduler for periodic inventory triggers. HTTP and parsing use the client. */
+  public MtConnectBinding(OpcUaServer server, ScheduledExecutorService inventoryTimer) {
     this.server = Objects.requireNonNull(server);
+    this.inventoryTimer = Objects.requireNonNull(inventoryTimer);
   }
 
   /** Load the companion model and create the MTConnectDevices folder under Objects. */
@@ -53,7 +61,7 @@ public final class MtConnectBinding implements AutoCloseable {
     try {
       // AssetModel updates the ObjectType and VariableType trees once for both namespaces.
       namespace.attach(false);
-      space = new InstanceSpace(server);
+      space = new InstanceSpace(server, inventoryTimer);
       space.startup();
       model = new CompanionModel(space, namespace);
       var nodes = new Nodes(space, model);

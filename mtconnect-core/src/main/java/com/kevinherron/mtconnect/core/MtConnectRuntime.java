@@ -1,6 +1,7 @@
 package com.kevinherron.mtconnect.core;
 
 import com.kevinherron.mtconnect.MtConnectClient;
+import com.kevinherron.mtconnect.PollingService;
 import com.kevinherron.opcua.mtconnect.ConnectionState;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding;
 import com.kevinherron.opcua.mtconnect.MtConnectBinding.AgentOptions;
@@ -10,8 +11,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,15 +32,69 @@ import org.slf4j.LoggerFactory;
 public final class MtConnectRuntime implements AutoCloseable {
   private static final Logger logger = LoggerFactory.getLogger(MtConnectRuntime.class);
 
+  private static final int HTTP_TASKS = 16;
+  private static final int POLLING_TASKS = 8;
+
   private final Map<String, Agent> agents = new ConcurrentHashMap<>();
   private OpcUaServer server;
   private MtConnectBinding binding;
   private volatile MtConnectBinding runningBinding;
   private MonitoredItems retained;
   private HttpClient httpClient;
-  private ExecutorService httpExecutor;
+  private final Executor httpExecutor;
+  private final ScheduledExecutorService scheduler;
+  private final PollingService polling;
+  private final Runnable shutdown;
   private boolean running;
   private volatile boolean closed;
+
+  /** Standalone runtime. The pools start threads on demand and close with the runtime. */
+  public MtConnectRuntime() {
+    var transport =
+        new ThreadPoolExecutor(
+            HTTP_TASKS,
+            HTTP_TASKS,
+            60,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),
+            threads("mtconnect-http-"));
+    transport.allowCoreThreadTimeOut(true);
+    var workers = Executors.newFixedThreadPool(POLLING_TASKS, threads("mtconnect-poll-"));
+    var timer = new ScheduledThreadPoolExecutor(1, threads("mtconnect-timer-"));
+    timer.setRemoveOnCancelPolicy(true);
+    httpExecutor = transport;
+    scheduler = timer;
+    polling = new PollingService(workers, timer);
+    shutdown =
+        () -> {
+          timer.shutdownNow();
+          workers.shutdown();
+          transport.shutdown();
+        };
+  }
+
+  /**
+   * Borrow host executors for HTTP, processing and timers. The host owns their lifetime. Limit
+   * concurrent callbacks independently of the size of the shared executor.
+   */
+  public MtConnectRuntime(Executor executor, ScheduledExecutorService scheduler) {
+    Objects.requireNonNull(executor);
+    this.scheduler = Objects.requireNonNull(scheduler);
+    // The OPC UA module uses a cached executor. Bound both sources of submissions, and let
+    // transport make progress even when all processing slots are busy installing models.
+    httpExecutor = new LimitedExecutor(executor, HTTP_TASKS);
+    polling = new PollingService(new LimitedExecutor(executor, POLLING_TASKS), scheduler);
+    shutdown = () -> {};
+  }
+
+  private static ThreadFactory threads(String prefix) {
+    var ids = new AtomicInteger();
+    return task -> {
+      var thread = new Thread(task, prefix + ids.incrementAndGet());
+      thread.setDaemon(true);
+      return thread;
+    };
+  }
 
   /**
    * Install the namespaces once per server. When the host supplies a replacement, retire the old
@@ -60,7 +119,7 @@ public final class MtConnectRuntime implements AutoCloseable {
       previous.close();
     }
 
-    var next = new MtConnectBinding(server);
+    var next = new MtConnectBinding(server, scheduler);
     next.startup();
     binding = next;
     this.server = server;
@@ -131,7 +190,15 @@ public final class MtConnectRuntime implements AutoCloseable {
       throw new IllegalArgumentException("Duplicate agent ID: " + config.id());
     }
 
-    var agent = new Agent(config, config.createClient(authorization, sharedHttpClient()), options);
+    var agent =
+        new Agent(
+            config,
+            config
+                .clientBuilder(authorization)
+                .httpClient(sharedHttpClient())
+                .pollingService(polling)
+                .build(),
+            options);
     try {
       if (running) {
         agent.start();
@@ -151,30 +218,12 @@ public final class MtConnectRuntime implements AutoCloseable {
 
   private HttpClient sharedHttpClient() {
     if (httpClient == null) {
-      int maxThreads = Math.max(8, Runtime.getRuntime().availableProcessors() * 2);
-      var nextThread = new AtomicInteger(1);
-      var executor =
-          new ThreadPoolExecutor(
-              maxThreads,
-              maxThreads,
-              60L,
-              TimeUnit.SECONDS,
-              new LinkedBlockingQueue<>(),
-              task -> {
-                var thread = new Thread(task, "mtconnect-http-" + nextThread.getAndIncrement());
-                thread.setDaemon(true);
-                return thread;
-              });
-      executor.allowCoreThreadTimeOut(true);
-      try {
-        // Leave connectTimeout unset so each agent's per-request timeout governs connect and read.
-        httpClient =
-            HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).executor(executor).build();
-        httpExecutor = executor;
-      } catch (RuntimeException | Error failure) {
-        executor.shutdownNow();
-        throw failure;
-      }
+      // Each agent's per-request timeout governs connection and response headers.
+      httpClient =
+          HttpClient.newBuilder()
+              .version(HttpClient.Version.HTTP_1_1)
+              .executor(httpExecutor)
+              .build();
     }
     return httpClient;
   }
@@ -204,10 +253,7 @@ public final class MtConnectRuntime implements AutoCloseable {
       binding = null;
       server = null;
       retained = null;
-      if (httpExecutor != null) {
-        httpExecutor.shutdown();
-        httpExecutor = null;
-      }
+      shutdown.run();
       httpClient = null;
     }
   }
